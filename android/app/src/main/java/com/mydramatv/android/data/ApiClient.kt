@@ -206,13 +206,15 @@ class ApiClient(private val baseUrl: String) {
     }
 
     /**
-     * 拉取并解析用户提供的 M3U / TXT 电视直播源。
+     * 拉取并解析用户提供的 M3U / TXT 电视直播源（默认复用本地 30 分钟缓存秒开）。
      *
      * @param liveUrl M3U 或 TXT 直播源订阅链接
+     * @param force true 表示跳过缓存强制从网络刷新
      * @return 按分类聚合的直播频道分组列表
      */
-    suspend fun tvLoadLive(liveUrl: String): List<LiveGroup> {
-        val json = getJson("/api/tv/live", mapOf("url" to liveUrl))
+    suspend fun tvLoadLive(liveUrl: String, force: Boolean = false): List<LiveGroup> {
+        val params = if (force) mapOf("url" to liveUrl, "force" to "1") else mapOf("url" to liveUrl)
+        val json = getJson("/api/tv/live", params)
         val groupsArr = json.optJSONArray("groups") ?: return emptyList()
         val groups = mutableListOf<LiveGroup>()
         for (i in 0 until groupsArr.length()) {

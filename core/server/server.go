@@ -25,6 +25,19 @@ type searchCacheEntry struct {
 	createdAt time.Time
 }
 
+// liveCacheEntry 保存电视直播 M3U 解析结果缓存，避免切换页面反复从网络拉取大列表。
+type liveCacheEntry struct {
+	groups    []tvbox.LiveGroup
+	createdAt time.Time
+}
+
+// homeCacheEntry 保存影视站点首页缓存，切回页面秒开不重复转圈。
+type homeCacheEntry struct {
+	categories []tvbox.Category
+	items      []tvVodDTO
+	createdAt  time.Time
+}
+
 // Server 封装了本地 HTTP API 服务、红果短剧协议客户端、TVBox 影视/直播客户端与本地流媒体代理。
 type Server struct {
 	dataDir string
@@ -41,6 +54,10 @@ type Server struct {
 	siteBadTil  map[string]time.Time // 记录最近超时或不可达站点的冷却截止时间
 	searchMu    sync.RWMutex
 	searchCache map[string]searchCacheEntry
+	liveMu      sync.RWMutex
+	liveCache   map[string]liveCacheEntry
+	homeMu      sync.RWMutex
+	homeCache   map[string]homeCacheEntry
 }
 
 // Start 在本机回环地址 127.0.0.1 上随机分配空闲端口启动核心 HTTP 服务。
@@ -86,6 +103,8 @@ func Start(dataDir string) (*Server, error) {
 		sites:       make(map[string]tvbox.Site),
 		siteBadTil:  make(map[string]time.Time),
 		searchCache: make(map[string]searchCacheEntry),
+		liveCache:   make(map[string]liveCacheEntry),
+		homeCache:   make(map[string]homeCacheEntry),
 	}
 
 	// 按稳定顺序初始化默认公开 CMS 影视站索引

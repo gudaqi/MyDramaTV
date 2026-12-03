@@ -22,6 +22,10 @@ const (
 	badSiteCooldown = 5 * time.Minute
 	// searchCacheTTL 相同关键词的搜片结果内存缓存有效期。
 	searchCacheTTL = 3 * time.Minute
+	// liveCacheTTL 电视直播 M3U 频道列表内存缓存有效期，避免切页重复下载列表。
+	liveCacheTTL = 30 * time.Minute
+	// homeCacheTTL 影视站点首页内存缓存有效期。
+	homeCacheTTL = 5 * time.Minute
 )
 
 // tvVodDTO 定义返回给移动端的影视点播条目数据结构，严格对应 tvbox.Vod 真实字段。
@@ -81,23 +85,45 @@ func (s *Server) markSiteHealthy(key string) {
 	s.siteMu.Unlock()
 }
 
-// handleTVLive 根据用户提供的 M3U/TXT 电视直播源地址拉取并解析频道分组列表。
+// handleTVLive 根据用户提供的 M3U/TXT 电视直播源地址拉取并解析频道分组列表；
+// 默认命中 30 分钟本地内存缓存实现秒开，传入 force=1 时强制从远端重新拉取。
 // 参数：
 //   - w: HTTP 响应写入器
-//   - r: HTTP 请求对象（查询参数 url）
+//   - r: HTTP 请求对象（查询参数 url、force）
 func (s *Server) handleTVLive(w http.ResponseWriter, r *http.Request) {
 	liveURL := strings.TrimSpace(r.URL.Query().Get("url"))
+	force := r.URL.Query().Get("force") == "1"
 	if liveURL == "" {
 		writeError(w, http.StatusBadRequest, errors.New("请先在设置中配置电视直播源链接（M3U / TXT）"))
 		return
 	}
-	groups, err := s.tv.LoadLive(r.Context(), tvbox.LiveSource{
-		Name: "电视直播",
-		URL:  liveURL,
-	})
-	if err != nil {
-		writeError(w, http.StatusBadGateway, err)
-		return
+
+	var groups []tvbox.LiveGroup
+	var hitCache bool
+	if !force {
+		s.liveMu.RLock()
+		if cached, ok := s.liveCache[liveURL]; ok && time.Since(cached.createdAt) < liveCacheTTL {
+			groups = cached.groups
+			hitCache = true
+		}
+		s.liveMu.RUnlock()
+	}
+
+	if !hitCache {
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		fetched, err := s.tv.LoadLive(ctx, tvbox.LiveSource{
+			Name: "电视直播",
+			URL:  liveURL,
+		})
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		groups = fetched
+		s.liveMu.Lock()
+		s.liveCache[liveURL] = liveCacheEntry{groups: groups, createdAt: time.Now()}
+		s.liveMu.Unlock()
 	}
 
 	type groupDTO struct {
@@ -208,7 +234,7 @@ func (s *Server) lookupSite(key string) (tvbox.Site, bool) {
 	return site, ok
 }
 
-// handleTVHome 获取指定影视站点的分类栏与首页推荐影片列表（带 5 秒快速超时）。
+// handleTVHome 获取指定影视站点的分类栏与首页推荐影片列表（带 5 分钟缓存与 5 秒快速超时）。
 // 参数：
 //   - w: HTTP 响应写入器
 //   - r: HTTP 请求对象（查询参数 siteKey）
@@ -219,6 +245,18 @@ func (s *Server) handleTVHome(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, errors.New("未找到对应影视站点"))
 		return
 	}
+
+	s.homeMu.RLock()
+	if cached, hit := s.homeCache[siteKey]; hit && time.Since(cached.createdAt) < homeCacheTTL {
+		s.homeMu.RUnlock()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"categories": cached.categories,
+			"items":      cached.items,
+		})
+		return
+	}
+	s.homeMu.RUnlock()
+
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
@@ -238,6 +276,15 @@ func (s *Server) handleTVHome(w http.ResponseWriter, r *http.Request) {
 	if cats == nil {
 		cats = []tvbox.Category{}
 	}
+
+	s.homeMu.Lock()
+	s.homeCache[siteKey] = homeCacheEntry{
+		categories: cats,
+		items:      items,
+		createdAt:  time.Now(),
+	}
+	s.homeMu.Unlock()
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"categories": cats,
 		"items":      items,

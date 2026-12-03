@@ -34,6 +34,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
@@ -70,11 +71,21 @@ fun LiveTvScreen(
     var isFullscreen by remember { mutableStateOf(false) }
 
     val exoPlayer = remember(context) {
+        // 电视直播极速起播策略：0.8 秒即出画，单线路 6 秒连不上自动切下一条备用源，避免干等转圈
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                4_000,   // 最小缓冲 4 秒
+                15_000,  // 最大缓冲 15 秒（流式拉取，绝不整段加载）
+                800,     // 首次起播仅需缓冲 0.8 秒即出画
+                1_500    // 偶发卡顿后 1.5 秒快速恢复
+            )
+            .build()
         val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(20_000)
+            .setConnectTimeoutMs(6_000)
+            .setReadTimeoutMs(8_000)
         ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
             .build()
             .apply {
@@ -124,9 +135,11 @@ fun LiveTvScreen(
     }
 
     /**
-     * 从本地 Go 服务拉取并解析最新的 M3U/TXT 电视直播列表。
+     * 从本地 Go 服务拉取并解析电视直播频道列表。
+     *
+     * @param force true 表示强制绕过缓存重新联网拉取，false 表示优先读取本地缓存实现秒开
      */
-    fun refreshLive() {
+    fun refreshLive(force: Boolean = false) {
         if (liveUrl.isBlank()) {
             groups = emptyList()
             return
@@ -135,7 +148,7 @@ fun LiveTvScreen(
             loading = true
             errorMsg = ""
             runCatching {
-                api.tvLoadLive(liveUrl)
+                api.tvLoadLive(liveUrl, force = force)
             }.onSuccess { list ->
                 groups = list
                 selectedGroupIdx = 0
@@ -150,7 +163,7 @@ fun LiveTvScreen(
     }
 
     LaunchedEffect(liveUrl) {
-        refreshLive()
+        refreshLive(force = false)
     }
 
     if (liveUrl.isBlank()) {
@@ -289,7 +302,7 @@ fun LiveTvScreen(
                         )
                     }
                 }
-                IconButton(onClick = { refreshLive() }) {
+                IconButton(onClick = { refreshLive(force = true) }) {
                     Icon(Icons.Default.Refresh, contentDescription = "刷新直播源")
                 }
             }

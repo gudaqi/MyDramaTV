@@ -35,10 +35,12 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.mydramatv.android.data.PlayableEpisode
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -71,13 +73,25 @@ fun VideoPlayerScreen(
     var showEpisodeSheet by remember { mutableStateOf(false) }
     var fallbackUrl by remember { mutableStateOf("") }
     var usedFallback by remember { mutableStateOf(false) }
+    // 下一集预解析缓存：当前集起播后后台提前准备好下一集地址，切集/自动连播几乎零等待
+    val prefetchedUrls = remember(episodes) { mutableMapOf<Int, Pair<String, String>>() }
 
     val exoPlayer = remember(context) {
+        // 点播与短剧极速起播缓冲：1 秒即出画，后台边播边预缓冲最多 45 秒防止中途卡顿
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                10_000,  // 最小保持 10 秒缓冲
+                45_000,  // 最大预缓冲 45 秒（按需分片流式加载，绝不整部下载）
+                1_000,   // 首次起播仅需 1 秒即可出画
+                2_000    // 缓冲恢复 2 秒续播
+            )
+            .build()
         val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(20_000)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(15_000)
         ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
             .build()
             .apply {
@@ -117,7 +131,7 @@ fun VideoPlayerScreen(
         }
     }
 
-    // 切换分集时异步向本地 Go 核心服务解析播放流地址
+    // 切换分集时优先命中预解析缓存实现秒切，并在起播后后台静默预热下一集
     LaunchedEffect(currentIndex, episodes) {
         val ep = episodes.getOrNull(currentIndex) ?: return@LaunchedEffect
         loading = true
@@ -126,7 +140,9 @@ fun VideoPlayerScreen(
         usedFallback = false
         exoPlayer.stop()
         runCatching {
-            val (primaryUrl, rawFallback) = resolveUrl(ep)
+            val (primaryUrl, rawFallback) = prefetchedUrls[currentIndex] ?: resolveUrl(ep).also {
+                prefetchedUrls[currentIndex] = it
+            }
             if (primaryUrl.isEmpty()) {
                 throw IllegalStateException("未解析到可用视频地址")
             }
@@ -139,6 +155,19 @@ fun VideoPlayerScreen(
             errorMsg = err.message ?: "解析播放地址失败"
         }
         loading = false
+
+        // 当前集起播后，延迟 2 秒后台静默预解析下一集（不抢占当前集起播带宽）
+        val nextIdx = currentIndex + 1
+        val nextEp = episodes.getOrNull(nextIdx)
+        if (nextEp != null && !prefetchedUrls.containsKey(nextIdx)) {
+            delay(2_000)
+            runCatching {
+                val resolved = resolveUrl(nextEp)
+                if (resolved.first.isNotEmpty()) {
+                    prefetchedUrls[nextIdx] = resolved
+                }
+            }
+        }
     }
 
     val currentEp = episodes.getOrNull(currentIndex)
