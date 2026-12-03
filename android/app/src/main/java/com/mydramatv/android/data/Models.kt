@@ -11,7 +11,7 @@ enum class AppMode(val label: String) {
 }
 
 /**
- * 红果短剧条目数据模型，严格对应 Go 服务 /api/hg/* 返回字段。
+ * 红果短剧条目数据模型，严格对应 Go 服务 /api/hg/ 相关接口返回字段。
  */
 data class DramaSeries(
     val id: String = "",
