@@ -1,0 +1,314 @@
+package com.mydramatv.android.ui.player
+
+import android.app.Activity
+import android.content.pm.ActivityInfo
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.annotation.OptIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import com.mydramatv.android.data.PlayableEpisode
+import kotlinx.coroutines.launch
+
+/**
+ * 统一原生硬件解码播放页，基于 AndroidX Media3 ExoPlayer，
+ * 支持红果短剧 CENC 流式解密播放、影视点播 m3u8 播放、倍速切换、横竖屏全屏与自动连播。
+ *
+ * @param title 当前播放的剧集或影片总标题
+ * @param episodes 全部可播放分集列表
+ * @param initialIndex 初始起播分集索引
+ * @param resolveUrl 异步解析单集真实播放地址的回调函数
+ * @param onBack 返回上一页回调
+ */
+@OptIn(UnstableApi::class)
+@Composable
+fun VideoPlayerScreen(
+    title: String,
+    episodes: List<PlayableEpisode>,
+    initialIndex: Int,
+    resolveUrl: suspend (PlayableEpisode) -> String,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var currentIndex by remember { mutableIntStateOf(initialIndex.coerceIn(0, (episodes.size - 1).coerceAtLeast(0))) }
+    var loading by remember { mutableStateOf(true) }
+    var errorMsg by remember { mutableStateOf("") }
+    var speed by remember { mutableFloatStateOf(1.0f) }
+    var isLandscape by remember { mutableStateOf(false) }
+    var showEpisodeSheet by remember { mutableStateOf(false) }
+
+    val exoPlayer = remember(context) {
+        ExoPlayer.Builder(context).build().apply {
+            playWhenReady = true
+        }
+    }
+
+    // 监听播完事件实现自动连播下一集，以及捕获解码/网络错误
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED && currentIndex + 1 < episodes.size) {
+                    currentIndex += 1
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                errorMsg = error.localizedMessage ?: "视频播放失败，请尝试切换线路或下一集"
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+            (context as? Activity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    // 切换分集时异步向本地 Go 核心服务解析播放流地址
+    LaunchedEffect(currentIndex, episodes) {
+        val ep = episodes.getOrNull(currentIndex) ?: return@LaunchedEffect
+        loading = true
+        errorMsg = ""
+        exoPlayer.stop()
+        runCatching {
+            val streamUrl = resolveUrl(ep)
+            if (streamUrl.isEmpty()) {
+                throw IllegalStateException("未解析到可用视频地址")
+            }
+            exoPlayer.setMediaItem(MediaItem.fromUri(streamUrl))
+            exoPlayer.playbackParameters = PlaybackParameters(speed)
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = true
+        }.onFailure { err ->
+            errorMsg = err.message ?: "解析播放地址失败"
+        }
+        loading = false
+    }
+
+    val currentEp = episodes.getOrNull(currentIndex)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    player = exoPlayer
+                    useController = true
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // 顶部半透明信息与快捷操作栏
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.55f))
+                .statusBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (currentEp != null && currentEp.title.isNotEmpty()) {
+                    Text(
+                        text = currentEp.title,
+                        color = Color.White.copy(alpha = 0.75f),
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // 倍速循环按钮（1.0x -> 1.25x -> 1.5x -> 2.0x）
+            TextButton(
+                onClick = {
+                    speed = when (speed) {
+                        1.0f -> 1.25f
+                        1.25f -> 1.5f
+                        1.5f -> 2.0f
+                        else -> 1.0f
+                    }
+                    exoPlayer.playbackParameters = PlaybackParameters(speed)
+                }
+            ) {
+                Icon(Icons.Default.Speed, contentDescription = "倍速", tint = Color.White, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("${speed}x", color = Color.White)
+            }
+
+            if (episodes.size > 1) {
+                IconButton(onClick = { showEpisodeSheet = true }) {
+                    Icon(Icons.Default.List, contentDescription = "选集", tint = Color.White)
+                }
+                if (currentIndex + 1 < episodes.size) {
+                    IconButton(onClick = { currentIndex += 1 }) {
+                        Icon(Icons.Default.SkipNext, contentDescription = "下一集", tint = Color.White)
+                    }
+                }
+            }
+
+            IconButton(
+                onClick = {
+                    val act = context as? Activity
+                    isLandscape = !isLandscape
+                    act?.requestedOrientation = if (isLandscape) {
+                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    } else {
+                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    }
+                }
+            ) {
+                Icon(
+                    imageVector = if (isLandscape) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                    contentDescription = "切换横竖屏",
+                    tint = Color.White
+                )
+            }
+        }
+
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.align(Alignment.Center),
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        if (errorMsg.isNotEmpty()) {
+            Card(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xDD1A1A20)),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(text = errorMsg, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                val ep = episodes.getOrNull(currentIndex) ?: return@launch
+                                loading = true
+                                errorMsg = ""
+                                runCatching {
+                                    val url = resolveUrl(ep)
+                                    exoPlayer.setMediaItem(MediaItem.fromUri(url))
+                                    exoPlayer.prepare()
+                                    exoPlayer.playWhenReady = true
+                                }.onFailure { errorMsg = it.message ?: "重试失败" }
+                                loading = false
+                            }
+                        }
+                    ) {
+                        Text("重试")
+                    }
+                }
+            }
+        }
+    }
+
+    // 选集底部抽屉
+    if (showEpisodeSheet) {
+        ModalBottomSheet(onDismissRequest = { showEpisodeSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = "选集（共 ${episodes.size} 集）",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(12.dp))
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(4),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.heightIn(max = 360.dp)
+                ) {
+                    itemsIndexed(episodes) { idx, ep ->
+                        val selected = idx == currentIndex
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.clickable {
+                                currentIndex = idx
+                                showEpisodeSheet = false
+                            }
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 10.dp, horizontal = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = ep.title.ifEmpty { "第${idx + 1}集" },
+                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+}
