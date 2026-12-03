@@ -14,9 +14,9 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
-import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.*
@@ -34,7 +34,9 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.mydramatv.android.data.PlayableEpisode
 import kotlinx.coroutines.launch
@@ -69,9 +71,16 @@ fun VideoPlayerScreen(
     var showEpisodeSheet by remember { mutableStateOf(false) }
 
     val exoPlayer = remember(context) {
-        ExoPlayer.Builder(context).build().apply {
-            playWhenReady = true
-        }
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(20_000)
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .build()
+            .apply {
+                playWhenReady = true
+            }
     }
 
     // 监听播完事件实现自动连播下一集，以及捕获解码/网络错误
@@ -188,7 +197,7 @@ fun VideoPlayerScreen(
 
             if (episodes.size > 1) {
                 IconButton(onClick = { showEpisodeSheet = true }) {
-                    Icon(Icons.Default.List, contentDescription = "选集", tint = Color.White)
+                    Icon(Icons.AutoMirrored.Filled.List, contentDescription = "选集", tint = Color.White)
                 }
                 if (currentIndex + 1 < episodes.size) {
                     IconButton(onClick = { currentIndex += 1 }) {

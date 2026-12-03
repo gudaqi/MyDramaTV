@@ -37,6 +37,9 @@ android {
 
     kotlinOptions {
         jvmTarget = "17"
+        freeCompilerArgs += listOf(
+            "-opt-in=androidx.compose.material3.ExperimentalMaterial3Api"
+        )
     }
 
     buildFeatures {
@@ -46,7 +49,7 @@ android {
 
 dependencies {
     // 共享 Go 核心协议引擎（由 GitHub Actions 或 gomobile 编译生成 core.aar 放入 app/libs）
-    implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar", "*.jar"))))
+    implementation(files("libs/core.aar"))
 
     // Jetpack Compose + Material 3
     val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
