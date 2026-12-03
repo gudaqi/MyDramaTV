@@ -33,7 +33,7 @@ private data class PlayerSession(
     val title: String,
     val episodes: List<PlayableEpisode>,
     val startIndex: Int,
-    val resolver: suspend (PlayableEpisode) -> String
+    val resolver: suspend (PlayableEpisode) -> Pair<String, String>
 )
 
 /**
@@ -108,7 +108,7 @@ fun AppRoot(baseUrl: String) {
                                 title = title,
                                 episodes = episodes,
                                 startIndex = startIdx,
-                                resolver = { ep -> api.hgResolvePlay(ep.id).playUrl }
+                                resolver = { ep -> api.hgResolvePlay(ep.id).playUrl to "" }
                             )
                         }
                     )

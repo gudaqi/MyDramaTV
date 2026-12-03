@@ -361,19 +361,19 @@ class ApiClient(private val baseUrl: String) {
     }
 
     /**
-     * 解析影视单集播放地址（经过本地 m3u8 广告过滤代理）。
+     * 解析影视单集播放地址，同时返回本地去广告代理地址与原始直链兜底地址。
      *
      * @param siteKey 影视站点 Key
      * @param flag 线路标识
      * @param epUrl 分集原始地址
-     * @return 可直接交给 ExoPlayer 播放的本地代理 URL
+     * @return Pair(本地代理地址, 原始直链兜底地址)
      */
-    suspend fun tvResolvePlay(siteKey: String, flag: String, epUrl: String): String {
+    suspend fun tvResolvePlay(siteKey: String, flag: String, epUrl: String): Pair<String, String> {
         val json = getJson(
             "/api/tv/play",
             mapOf("siteKey" to siteKey, "flag" to flag, "url" to epUrl)
         )
-        return json.optString("playUrl")
+        return json.optString("playUrl") to json.optString("rawUrl")
     }
 
     /**

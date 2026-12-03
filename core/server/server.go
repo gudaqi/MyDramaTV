@@ -19,6 +19,12 @@ import (
 // ErrClosed 表示本地核心服务已被关闭。
 var ErrClosed = errors.New("core server closed")
 
+// searchCacheEntry 保存短期影视搜索缓存，避免重复搜索相同片名等待网络。
+type searchCacheEntry struct {
+	items     []tvVodDTO
+	createdAt time.Time
+}
+
 // Server 封装了本地 HTTP API 服务、红果短剧协议客户端、TVBox 影视/直播客户端与本地流媒体代理。
 type Server struct {
 	dataDir string
@@ -29,8 +35,12 @@ type Server struct {
 	tv      *tvbox.Client
 	proxy   *MediaProxy
 
-	siteMu sync.RWMutex
-	sites  map[string]tvbox.Site
+	siteMu      sync.RWMutex
+	siteOrder   []string
+	sites       map[string]tvbox.Site
+	siteBadTil  map[string]time.Time // 记录最近超时或不可达站点的冷却截止时间
+	searchMu    sync.RWMutex
+	searchCache map[string]searchCacheEntry
 }
 
 // Start 在本机回环地址 127.0.0.1 上随机分配空闲端口启动核心 HTTP 服务。
@@ -67,17 +77,20 @@ func Start(dataDir string) (*Server, error) {
 	tcpAddr := ln.Addr().(*net.TCPAddr)
 
 	s := &Server{
-		dataDir: dataDir,
-		port:    tcpAddr.Port,
-		ln:      ln,
-		hg:      hgClient,
-		tv:      tvClient,
-		proxy:   NewMediaProxy(),
-		sites:   make(map[string]tvbox.Site),
+		dataDir:     dataDir,
+		port:        tcpAddr.Port,
+		ln:          ln,
+		hg:          hgClient,
+		tv:          tvClient,
+		proxy:       NewMediaProxy(),
+		sites:       make(map[string]tvbox.Site),
+		siteBadTil:  make(map[string]time.Time),
+		searchCache: make(map[string]searchCacheEntry),
 	}
 
-	// 初始化默认公开 CMS 影视站索引，便于未配置外部订阅时也可直接使用影视搜索与点播
+	// 按稳定顺序初始化默认公开 CMS 影视站索引
 	for _, site := range tvbox.BuiltinCineFlowSites() {
+		s.siteOrder = append(s.siteOrder, site.Key)
 		s.sites[site.Key] = site
 	}
 
@@ -140,7 +153,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/tv/detail", s.handleTVDetail)
 	mux.HandleFunc("/api/tv/play", s.handleTVPlay)
 
-	// 本地媒体流代理（红果 CENC 流式解密 & HLS 去广告/请求头透传）
+	// 本地媒体流代理（红果 CENC 流式解密 & HLS 去广告/密钥/分片代理）
 	mux.HandleFunc("/proxy/cenc/", s.proxy.HandleCENC)
 	mux.HandleFunc("/proxy/stream/", s.proxy.HandleStream)
 }

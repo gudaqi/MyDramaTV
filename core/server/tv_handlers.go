@@ -1,12 +1,27 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"mydramatv/core/internal/tvbox"
+)
+
+const (
+	// fastSearchSiteTimeout 单个影视站点的最大搜索等待时间，防止慢站拖死整体搜片体验。
+	fastSearchSiteTimeout = 3 * time.Second
+	// fastSearchTotalTimeout 一次全站并发搜索的总时间上限。
+	fastSearchTotalTimeout = 3500 * time.Millisecond
+	// badSiteCooldown 超时或报错站点的冷却跳过时长。
+	badSiteCooldown = 5 * time.Minute
+	// searchCacheTTL 相同关键词的搜片结果内存缓存有效期。
+	searchCacheTTL = 3 * time.Minute
 )
 
 // tvVodDTO 定义返回给移动端的影视点播条目数据结构，严格对应 tvbox.Vod 真实字段。
@@ -48,6 +63,24 @@ func toTVVodDTO(v tvbox.Vod) tvVodDTO {
 	}
 }
 
+// markSiteBad 将响应超时或不可达的影视站点标记进入短期冷却，避免后续搜索反复等待。
+// 参数：
+//   - key: 站点唯一标识
+func (s *Server) markSiteBad(key string) {
+	s.siteMu.Lock()
+	s.siteBadTil[key] = time.Now().Add(badSiteCooldown)
+	s.siteMu.Unlock()
+}
+
+// markSiteHealthy 清除指定站点的冷却标记。
+// 参数：
+//   - key: 站点唯一标识
+func (s *Server) markSiteHealthy(key string) {
+	s.siteMu.Lock()
+	delete(s.siteBadTil, key)
+	s.siteMu.Unlock()
+}
+
 // handleTVLive 根据用户提供的 M3U/TXT 电视直播源地址拉取并解析频道分组列表。
 // 参数：
 //   - w: HTTP 响应写入器
@@ -87,17 +120,29 @@ func (s *Server) handleTVLive(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleTVSites 返回当前已加载的所有纯 Go 支持的影视站点列表（CMS JSON/XML 与 T4）。
+// handleTVSites 按稳定顺序返回当前已加载的所有纯 Go 支持的影视站点列表（健康站点优先）。
 // 参数：
 //   - w: HTTP 响应写入器
 //   - r: HTTP 请求对象
 func (s *Server) handleTVSites(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
 	s.siteMu.RLock()
-	list := make([]tvbox.Site, 0, len(s.sites))
-	for _, site := range s.sites {
-		list = append(list, site)
+	healthy := make([]tvbox.Site, 0, len(s.siteOrder))
+	cooling := make([]tvbox.Site, 0)
+	for _, key := range s.siteOrder {
+		site, ok := s.sites[key]
+		if !ok {
+			continue
+		}
+		if til, bad := s.siteBadTil[key]; bad && now.Before(til) {
+			cooling = append(cooling, site)
+		} else {
+			healthy = append(healthy, site)
+		}
 	}
 	s.siteMu.RUnlock()
+
+	list := append(healthy, cooling...)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"sites": list,
 	})
@@ -124,11 +169,20 @@ func (s *Server) handleTVLoadConfig(w http.ResponseWriter, r *http.Request) {
 	for _, site := range cfg.Sites {
 		// 仅保留安全的纯 HTTP 站点（CMS XML/JSON、T4），不执行 T3 安卓 JAR/脚本爬虫
 		if site.Type.Supported() {
+			if _, exists := s.sites[site.Key]; !exists {
+				s.siteOrder = append(s.siteOrder, site.Key)
+			}
 			s.sites[site.Key] = site
+			delete(s.siteBadTil, site.Key)
 			supported = append(supported, site)
 		}
 	}
 	s.siteMu.Unlock()
+
+	// 清空搜索缓存，使新导入片源立即生效
+	s.searchMu.Lock()
+	s.searchCache = make(map[string]searchCacheEntry)
+	s.searchMu.Unlock()
 
 	lives := cfg.Lives
 	if lives == nil {
@@ -154,7 +208,7 @@ func (s *Server) lookupSite(key string) (tvbox.Site, bool) {
 	return site, ok
 }
 
-// handleTVHome 获取指定影视站点的分类栏与首页推荐影片列表。
+// handleTVHome 获取指定影视站点的分类栏与首页推荐影片列表（带 5 秒快速超时）。
 // 参数：
 //   - w: HTTP 响应写入器
 //   - r: HTTP 请求对象（查询参数 siteKey）
@@ -165,11 +219,17 @@ func (s *Server) handleTVHome(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, errors.New("未找到对应影视站点"))
 		return
 	}
-	res, err := s.tv.Home(r.Context(), site)
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	res, err := s.tv.Home(ctx, site)
 	if err != nil {
+		s.markSiteBad(siteKey)
 		writeError(w, http.StatusBadGateway, err)
 		return
 	}
+	s.markSiteHealthy(siteKey)
+
 	items := make([]tvVodDTO, 0, len(res.Items))
 	for _, it := range res.Items {
 		items = append(items, toTVVodDTO(it))
@@ -200,11 +260,17 @@ func (s *Server) handleTVCategory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, errors.New("未找到对应影视站点"))
 		return
 	}
-	res, err := s.tv.Category(r.Context(), site, tid, page, nil)
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	res, err := s.tv.Category(ctx, site, tid, page, nil)
 	if err != nil {
+		s.markSiteBad(siteKey)
 		writeError(w, http.StatusBadGateway, err)
 		return
 	}
+	s.markSiteHealthy(siteKey)
+
 	items := make([]tvVodDTO, 0, len(res.Items))
 	for _, it := range res.Items {
 		items = append(items, toTVVodDTO(it))
@@ -216,7 +282,8 @@ func (s *Server) handleTVCategory(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleTVSearch 在所有已加载的支持搜索的影视站点中并发搜片并汇总结果。
+// handleTVSearch 全站极速并发搜片：所有健康站点同时并发请求，单站 3 秒截断、总耗时不超过 3.5 秒，
+// 并启用 3 分钟关键词缓存，避免慢站/死站拖累搜索速度。
 // 参数：
 //   - w: HTTP 响应写入器
 //   - r: HTTP 请求对象（查询参数 q）
@@ -226,28 +293,145 @@ func (s *Server) handleTVSearch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, errors.New("搜索关键词不能为空"))
 		return
 	}
+
+	// 命中短期搜索缓存时直接秒回
+	s.searchMu.RLock()
+	if cached, ok := s.searchCache[q]; ok && time.Since(cached.createdAt) < searchCacheTTL {
+		s.searchMu.RUnlock()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items": cached.items,
+		})
+		return
+	}
+	s.searchMu.RUnlock()
+
+	now := time.Now()
 	s.siteMu.RLock()
-	sites := make([]tvbox.Site, 0, len(s.sites))
-	for _, st := range s.sites {
-		if st.CanSearch() {
-			sites = append(sites, st)
+	healthySites := make([]tvbox.Site, 0, len(s.siteOrder))
+	allSites := make([]tvbox.Site, 0, len(s.siteOrder))
+	for _, key := range s.siteOrder {
+		st, ok := s.sites[key]
+		if !ok || !st.CanSearch() {
+			continue
+		}
+		allSites = append(allSites, st)
+		if til, bad := s.siteBadTil[key]; !bad || now.After(til) {
+			healthySites = append(healthySites, st)
 		}
 	}
 	s.siteMu.RUnlock()
 
-	hits := s.tv.SearchSites(r.Context(), sites, q, nil)
-	items := make([]tvVodDTO, 0)
-	for _, hit := range hits {
-		for _, vod := range hit.Items {
-			items = append(items, toTVVodDTO(vod))
-		}
+	targets := healthySites
+	if len(targets) == 0 {
+		targets = allSites
 	}
+
+	totalCtx, totalCancel := context.WithTimeout(r.Context(), fastSearchTotalTimeout)
+	defer totalCancel()
+
+	type fastHit struct {
+		elapsed time.Duration
+		items   []tvVodDTO
+	}
+
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		hits = make([]fastHit, 0, len(targets))
+	)
+
+	for _, st := range targets {
+		site := st
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			t0 := time.Now()
+			siteCtx, cancel := context.WithTimeout(totalCtx, fastSearchSiteTimeout)
+			defer cancel()
+
+			res, err := s.tv.Search(siteCtx, site, q, 1)
+			if err != nil {
+				s.markSiteBad(site.Key)
+				return
+			}
+			s.markSiteHealthy(site.Key)
+			if res == nil || len(res.Items) == 0 {
+				return
+			}
+
+			dtos := make([]tvVodDTO, 0, len(res.Items))
+			for _, vod := range res.Items {
+				if vod.SiteKey == "" {
+					vod.SiteKey = site.Key
+				}
+				if vod.SiteName == "" {
+					vod.SiteName = site.Name
+				}
+				dtos = append(dtos, toTVVodDTO(vod))
+			}
+
+			mu.Lock()
+			hits = append(hits, fastHit{elapsed: time.Since(t0), items: dtos})
+			mu.Unlock()
+		}()
+	}
+
+	doneCh := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(doneCh)
+	}()
+
+	select {
+	case <-doneCh:
+	case <-totalCtx.Done():
+	}
+
+	// 按站点响应速度从快到慢排序，让最快的片源排在最前面
+	mu.Lock()
+	sort.Slice(hits, func(i, j int) bool {
+		return hits[i].elapsed < hits[j].elapsed
+	})
+	items := make([]tvVodDTO, 0, 64)
+	for _, h := range hits {
+		items = append(items, h.items...)
+	}
+	mu.Unlock()
+
+	if len(items) > 0 {
+		s.searchMu.Lock()
+		if len(s.searchCache) > 64 {
+			s.searchCache = make(map[string]searchCacheEntry)
+		}
+		s.searchCache[q] = searchCacheEntry{items: items, createdAt: time.Now()}
+		s.searchMu.Unlock()
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": items,
 	})
 }
 
-// handleTVDetail 获取单部影片的完整介绍、播放线路与分集列表。
+// isDirectM3U8Route 判断一条播放线路是否为可直接由原生播放器播放的 HLS/MP4 直链线路。
+// 参数：
+//   - rt: 影片播放线路
+//
+// 返回值：
+//   - bool: true 表示包含 m3u8/mp4 直链，应优先排在前面
+func isDirectM3U8Route(rt tvbox.PlayRoute) bool {
+	if strings.Contains(strings.ToLower(rt.Flag), "m3u8") {
+		return true
+	}
+	if len(rt.Episodes) > 0 {
+		u := strings.ToLower(rt.Episodes[0].URL)
+		if strings.Contains(u, ".m3u8") || strings.Contains(u, ".mp4") {
+			return true
+		}
+	}
+	return false
+}
+
+// handleTVDetail 获取单部影片的完整介绍、播放线路与分集列表，并自动将 m3u8 直链线路排至最前。
 // 参数：
 //   - w: HTTP 响应写入器
 //   - r: HTTP 请求对象（查询参数 siteKey、vodId）
@@ -259,11 +443,22 @@ func (s *Server) handleTVDetail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, errors.New("未找到对应影视站点"))
 		return
 	}
-	detail, err := s.tv.Detail(r.Context(), site, vodID)
+	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	defer cancel()
+
+	detail, err := s.tv.Detail(ctx, site, vodID)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err)
 		return
 	}
+
+	// 将可直接播放的 m3u8 / mp4 直链线路排到最前面，避免默认选中网页播放器线路导致 Source error
+	sortedRoutes := append([]tvbox.PlayRoute(nil), detail.Routes...)
+	sort.SliceStable(sortedRoutes, func(i, j int) bool {
+		di := isDirectM3U8Route(sortedRoutes[i])
+		dj := isDirectM3U8Route(sortedRoutes[j])
+		return di && !dj
+	})
 
 	type epDTO struct {
 		Name  string `json:"name"`
@@ -274,8 +469,8 @@ func (s *Server) handleTVDetail(w http.ResponseWriter, r *http.Request) {
 		Flag     string  `json:"flag"`
 		Episodes []epDTO `json:"episodes"`
 	}
-	routes := make([]routeDTO, 0, len(detail.Routes))
-	for _, rt := range detail.Routes {
+	routes := make([]routeDTO, 0, len(sortedRoutes))
+	for _, rt := range sortedRoutes {
 		eps := make([]epDTO, 0, len(rt.Episodes))
 		for _, ep := range rt.Episodes {
 			eps = append(eps, epDTO{
@@ -295,7 +490,7 @@ func (s *Server) handleTVDetail(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleTVPlay 解析指定影片选集的播放地址，并自动通过本地流代理启用 m3u8 插播广告过滤。
+// handleTVPlay 解析指定影片选集的播放地址，并自动通过本地流代理启用 m3u8 密钥重写、伪图 TS 兼容与广告过滤。
 // 参数：
 //   - w: HTTP 响应写入器
 //   - r: HTTP 请求对象（查询参数 siteKey、flag、url）
@@ -308,7 +503,10 @@ func (s *Server) handleTVPlay(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, errors.New("未找到对应影视站点"))
 		return
 	}
-	res, err := s.tv.Play(r.Context(), site, flag, epURL)
+	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	defer cancel()
+
+	res, err := s.tv.Play(ctx, site, flag, epURL)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err)
 		return
@@ -322,7 +520,7 @@ func (s *Server) handleTVPlay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 经过本地媒体代理：透传自定义 Headers 并自动过滤 m3u8 短插播广告
+	// 经过本地媒体代理：自动重写 m3u8 密钥/分片扩展名、剥离伪图头并过滤短插播广告
 	proxyPath := s.proxy.RegisterStream(s.tv.MediaClient(), playURL, res.Headers, true)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"playUrl": s.baseURL() + proxyPath,

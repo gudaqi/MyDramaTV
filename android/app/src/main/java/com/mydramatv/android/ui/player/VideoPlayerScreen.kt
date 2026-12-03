@@ -43,12 +43,12 @@ import kotlinx.coroutines.launch
 
 /**
  * 统一原生硬件解码播放页，基于 AndroidX Media3 ExoPlayer，
- * 支持红果短剧 CENC 流式解密播放、影视点播 m3u8 播放、倍速切换、横竖屏全屏与自动连播。
+ * 支持红果短剧 CENC 流式解密播放、影视点播 m3u8 播放、代理失败自动回退直链、倍速切换、横竖屏全屏与自动连播。
  *
  * @param title 当前播放的剧集或影片总标题
  * @param episodes 全部可播放分集列表
  * @param initialIndex 初始起播分集索引
- * @param resolveUrl 异步解析单集真实播放地址的回调函数
+ * @param resolveUrl 异步解析单集播放地址的回调函数，返回 Pair(主播放地址, 可选备用直链地址)
  * @param onBack 返回上一页回调
  */
 @OptIn(UnstableApi::class)
@@ -57,7 +57,7 @@ fun VideoPlayerScreen(
     title: String,
     episodes: List<PlayableEpisode>,
     initialIndex: Int,
-    resolveUrl: suspend (PlayableEpisode) -> String,
+    resolveUrl: suspend (PlayableEpisode) -> Pair<String, String>,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -69,6 +69,8 @@ fun VideoPlayerScreen(
     var speed by remember { mutableFloatStateOf(1.0f) }
     var isLandscape by remember { mutableStateOf(false) }
     var showEpisodeSheet by remember { mutableStateOf(false) }
+    var fallbackUrl by remember { mutableStateOf("") }
+    var usedFallback by remember { mutableStateOf(false) }
 
     val exoPlayer = remember(context) {
         val httpFactory = DefaultHttpDataSource.Factory()
@@ -93,7 +95,18 @@ fun VideoPlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                errorMsg = error.localizedMessage ?: "视频播放失败，请尝试切换线路或下一集"
+                if (!usedFallback && fallbackUrl.isNotEmpty()) {
+                    usedFallback = true
+                    errorMsg = ""
+                    exoPlayer.stop()
+                    exoPlayer.setMediaItem(MediaItem.fromUri(fallbackUrl))
+                    exoPlayer.playbackParameters = PlaybackParameters(speed)
+                    exoPlayer.prepare()
+                    exoPlayer.playWhenReady = true
+                } else {
+                    val detail = error.cause?.localizedMessage ?: error.localizedMessage ?: "未知错误"
+                    errorMsg = "播放失败：$detail"
+                }
             }
         }
         exoPlayer.addListener(listener)
@@ -109,13 +122,16 @@ fun VideoPlayerScreen(
         val ep = episodes.getOrNull(currentIndex) ?: return@LaunchedEffect
         loading = true
         errorMsg = ""
+        fallbackUrl = ""
+        usedFallback = false
         exoPlayer.stop()
         runCatching {
-            val streamUrl = resolveUrl(ep)
-            if (streamUrl.isEmpty()) {
+            val (primaryUrl, rawFallback) = resolveUrl(ep)
+            if (primaryUrl.isEmpty()) {
                 throw IllegalStateException("未解析到可用视频地址")
             }
-            exoPlayer.setMediaItem(MediaItem.fromUri(streamUrl))
+            fallbackUrl = if (rawFallback != primaryUrl) rawFallback else ""
+            exoPlayer.setMediaItem(MediaItem.fromUri(primaryUrl))
             exoPlayer.playbackParameters = PlaybackParameters(speed)
             exoPlayer.prepare()
             exoPlayer.playWhenReady = true
@@ -252,9 +268,11 @@ fun VideoPlayerScreen(
                                 val ep = episodes.getOrNull(currentIndex) ?: return@launch
                                 loading = true
                                 errorMsg = ""
+                                usedFallback = false
                                 runCatching {
-                                    val url = resolveUrl(ep)
-                                    exoPlayer.setMediaItem(MediaItem.fromUri(url))
+                                    val (primaryUrl, rawFallback) = resolveUrl(ep)
+                                    fallbackUrl = if (rawFallback != primaryUrl) rawFallback else ""
+                                    exoPlayer.setMediaItem(MediaItem.fromUri(primaryUrl))
                                     exoPlayer.prepare()
                                     exoPlayer.playWhenReady = true
                                 }.onFailure { errorMsg = it.message ?: "重试失败" }
