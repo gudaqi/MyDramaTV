@@ -24,13 +24,21 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: 配置 Android SDK 与 NDK
-        uses: android-actions/setup-android@v3
-
-      - name: 安装 Android NDK（供 gomobile 编译）
+      - name: 配置预装 Android SDK 与 NDK
         run: |
-          sdkmanager "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> $GITHUB_ENV
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> $GITHUB_ENV
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+          if [ -n "$ANDROID_NDK_LATEST_HOME" ] && [ -d "$ANDROID_NDK_LATEST_HOME" ]; then
+            echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> $GITHUB_ENV
+            echo "Using preinstalled NDK: $ANDROID_NDK_LATEST_HOME"
+          else
+            "$SDKMANAGER" "ndk;27.2.12479018"
+            echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> $GITHUB_ENV
+          fi
 
       - name: 安装 gomobile 并编译共享核心 core.aar
         working-directory: core
