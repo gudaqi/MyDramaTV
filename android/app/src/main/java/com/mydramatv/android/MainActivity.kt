@@ -10,23 +10,52 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import coil.Coil
+import coil.ImageLoader
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.mydramatv.android.core.CoreBridge
 import com.mydramatv.android.ui.AppRoot
 import kotlinx.coroutines.launch
 
 /**
- * Android 手机版主入口 Activity，负责拉起嵌入的 Go 协议与流媒体解密核心服务并渲染 Compose 界面。
+ * Android 手机版主入口 Activity，负责配置 Coil 严格内存/磁盘缓存上限、
+ * 启动嵌入的 Go 核心服务并渲染 Compose 界面。
  */
 class MainActivity : ComponentActivity() {
 
     /**
-     * Activity 创建回调：启用全面屏沉浸布局，并异步启动本地 Go 核心服务。
+     * 配置全局 Coil 图片加载器：限制内存缓存不超过 15% 可用堆内存、磁盘缓存上限 60 MB 自动 LRU 清理，
+     * 确保长时间刷短剧与影视海报时不会出现内存膨胀或硬盘写满。
+     */
+    private fun configureImageLoader() {
+        val loader = ImageLoader.Builder(applicationContext)
+            .memoryCache {
+                MemoryCache.Builder(applicationContext)
+                    .maxSizePercent(0.15)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("poster_cache"))
+                    .maxSizeBytes(60L * 1024L * 1024L)
+                    .build()
+            }
+            .crossfade(true)
+            .respectCacheHeaders(false)
+            .build()
+        Coil.setImageLoader(loader)
+    }
+
+    /**
+     * Activity 创建回调：启用全面屏沉浸布局，初始化图片缓存策略并异步启动本地 Go 核心服务。
      *
      * @param savedInstanceState 系统恢复状态包
      */
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        configureImageLoader()
         setContent {
             var baseUrl by remember { mutableStateOf(CoreBridge.currentBaseUrl()) }
             var bootError by remember { mutableStateOf("") }

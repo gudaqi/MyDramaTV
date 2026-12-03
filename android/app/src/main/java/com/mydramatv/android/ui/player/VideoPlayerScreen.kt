@@ -23,6 +23,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -77,13 +78,13 @@ fun VideoPlayerScreen(
     val prefetchedUrls = remember(episodes) { mutableMapOf<Int, Pair<String, String>>() }
 
     val exoPlayer = remember(context) {
-        // 点播与短剧极速起播缓冲：1 秒即出画，后台边播边预缓冲最多 45 秒防止中途卡顿
+        // 省流量高流畅缓冲策略：1 秒极速起播，最多仅超前缓冲 15 秒（划走或退出绝不多耗流量）
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                10_000,  // 最小保持 10 秒缓冲
-                45_000,  // 最大预缓冲 45 秒（按需分片流式加载，绝不整部下载）
+                6_000,   // 最小保持 6 秒缓冲，保证流畅不卡顿
+                15_000,  // 最大仅缓冲 15 秒，杜绝提前把整集/整部片下完浪费流量和内存
                 1_000,   // 首次起播仅需 1 秒即可出画
-                2_000    // 缓冲恢复 2 秒续播
+                1_800    // 偶发卡顿 1.8 秒快速续播
             )
             .build()
         val httpFactory = DefaultHttpDataSource.Factory()
@@ -156,15 +157,23 @@ fun VideoPlayerScreen(
         }
         loading = false
 
-        // 当前集起播后，延迟 2 秒后台静默预解析下一集（不抢占当前集起播带宽）
+        // 省流量智能预热：仅当用户实际观看到当前集 65%（或最后 25 秒）时，才后台静默预解析下一集
         val nextIdx = currentIndex + 1
         val nextEp = episodes.getOrNull(nextIdx)
         if (nextEp != null && !prefetchedUrls.containsKey(nextIdx)) {
-            delay(2_000)
-            runCatching {
-                val resolved = resolveUrl(nextEp)
-                if (resolved.first.isNotEmpty()) {
-                    prefetchedUrls[nextIdx] = resolved
+            while (true) {
+                delay(3_000)
+                val dur = exoPlayer.duration
+                val pos = exoPlayer.currentPosition
+                val nearEnd = dur > 0L && (pos * 100L / dur >= 65L || dur - pos <= 25_000L)
+                if (nearEnd) {
+                    runCatching {
+                        val resolved = resolveUrl(nextEp)
+                        if (resolved.first.isNotEmpty()) {
+                            prefetchedUrls[nextIdx] = resolved
+                        }
+                    }
+                    break
                 }
             }
         }
@@ -191,13 +200,17 @@ fun VideoPlayerScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // 顶部半透明信息与快捷操作栏
+        // 顶部柔和渐变浮层与快捷操作栏
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.55f))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Black.copy(alpha = 0.78f), Color.Transparent)
+                    )
+                )
                 .statusBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {

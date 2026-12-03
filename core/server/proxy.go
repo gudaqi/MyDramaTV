@@ -59,13 +59,35 @@ func randomRouteID() string {
 	return hex.EncodeToString(b[:])
 }
 
-// pruneLocked 在持有写锁的前提下清理超过 2 小时的过期代理路由，防止内存持续增长。
+const (
+	// maxProxyRoutes 限制本地回环代理同时保留的最大路由数，防止长时间刷剧累积内存。
+	maxProxyRoutes = 6
+	// proxyRouteTTL 单个代理路由的最长空闲保留时长。
+	proxyRouteTTL = 15 * time.Minute
+)
+
+// pruneLocked 在持有写锁的前提下淘汰超时路由，并将缓存路由总数严格限制在 maxProxyRoutes 以内。
 func (p *MediaProxy) pruneLocked() {
-	cutoff := time.Now().Add(-2 * time.Hour)
+	cutoff := time.Now().Add(-proxyRouteTTL)
 	for k, r := range p.routes {
 		if r.createdAt.Before(cutoff) {
 			delete(p.routes, k)
 		}
+	}
+	// 若仍超过上限，持续移除最早创建的路由，确保内存始终保持低水位
+	for len(p.routes) >= maxProxyRoutes {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, r := range p.routes {
+			if oldestKey == "" || r.createdAt.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = r.createdAt
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(p.routes, oldestKey)
 	}
 }
 

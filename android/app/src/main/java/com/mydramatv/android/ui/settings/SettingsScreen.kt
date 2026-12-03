@@ -1,5 +1,6 @@
 package com.mydramatv.android.ui.settings
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,6 +15,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.mydramatv.android.data.ApiClient
 import com.mydramatv.android.data.LocalPrefs
+import com.mydramatv.android.ui.theme.LocalAppColors
 import kotlinx.coroutines.launch
 
 /**
@@ -42,6 +44,7 @@ fun SettingsScreen(
     onBack: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val extColors = LocalAppColors.current
     var liveInput by remember(liveUrl) { mutableStateOf(liveUrl) }
     var vodInput by remember(vodSubUrl) { mutableStateOf(vodSubUrl) }
     var statusMsg by remember { mutableStateOf("") }
@@ -83,7 +86,11 @@ fun SettingsScreen(
             }
 
             // 外观主题卡片
-            Card(shape = RoundedCornerShape(16.dp)) {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, extColors.cardBorder)
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -103,7 +110,11 @@ fun SettingsScreen(
             }
 
             // 电视直播源配置卡片
-            Card(shape = RoundedCornerShape(16.dp)) {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, extColors.cardBorder)
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -152,7 +163,11 @@ fun SettingsScreen(
             }
 
             // 影视点播 TVBox 订阅导入卡片
-            Card(shape = RoundedCornerShape(16.dp)) {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, extColors.cardBorder)
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -196,7 +211,11 @@ fun SettingsScreen(
             }
 
             // 红果短剧匿名设备维护卡片
-            Card(shape = RoundedCornerShape(16.dp)) {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, extColors.cardBorder)
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
