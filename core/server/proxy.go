@@ -248,7 +248,7 @@ func (p *MediaProxy) HandleStream(w http.ResponseWriter, r *http.Request) {
 			text, _ = media.FilterM3U8Ads(text)
 		}
 		proxyPrefix := "/proxy/stream/" + id
-		rewritten := rewriteM3U8URLs(text, resp.Request.URL, proxyPrefix)
+		rewritten := rewriteM3U8URLs(text, resp.Request.URL, proxyPrefix, len(rt.headers) > 0)
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
@@ -340,16 +340,18 @@ func detectStreamExt(rawURL, fallback string) string {
 	}
 }
 
-// rewriteM3U8URLs 重写 m3u8 内的所有分片地址、二级子播放列表地址以及 #EXT-X-KEY / #EXT-X-MAP 的 URI 属性，
-// 保留各自准确的媒体后缀（.m3u8 / .ts / .key 等）并全部经由本地代理转发。
+// rewriteM3U8URLs 重写 m3u8 内的所有地址：
+// - 二级子 m3u8、伪装图片后缀分片或需要自定义请求头的分片走本地代理（确保去广告、剥伪图头与带头鉴权）；
+// - 无鉴权要求的普通 .ts/.m4s/.mp4/.key 分片直接输出上游绝对 CDN 地址，交由 ExoPlayer OkHttp 连接池直拉，消除本地中转卡顿。
 // 参数：
 //   - body: 原始或已过滤广告的 m3u8 文本
 //   - baseURL: 当前 m3u8 的上游基准 URL（已包含重定向后的真实路径）
 //   - proxyPrefix: 本地代理路由前缀（如 "/proxy/stream/<id>"）
+//   - requireProxy: 是否因存在自定义请求头（Referer/Cookie 等）必须强制代理所有分片
 //
 // 返回值：
 //   - string: 重写完成后的 m3u8 文本
-func rewriteM3U8URLs(body string, baseURL *url.URL, proxyPrefix string) string {
+func rewriteM3U8URLs(body string, baseURL *url.URL, proxyPrefix string, requireProxy bool) string {
 	rewriteOne := func(raw string, defaultExt string) string {
 		ref, err := url.Parse(strings.TrimSpace(raw))
 		if err != nil {
@@ -359,8 +361,18 @@ func rewriteM3U8URLs(body string, baseURL *url.URL, proxyPrefix string) string {
 		if abs.Scheme != "http" && abs.Scheme != "https" {
 			return raw
 		}
-		ext := detectStreamExt(abs.String(), defaultExt)
-		enc := base64.RawURLEncoding.EncodeToString([]byte(abs.String()))
+		absStr := abs.String()
+		rawExt := strings.ToLower(path.Ext(abs.Path))
+		isDisguisedImg := rawExt == ".jpg" || rawExt == ".jpeg" || rawExt == ".png" || rawExt == ".webp" || rawExt == ".gif"
+		ext := detectStreamExt(absStr, defaultExt)
+		isSubPlaylist := ext == ".m3u8" || ext == ".m3u"
+
+		// 仅对子列表、伪图切片或需要透传鉴权头的资源走本地代理；普通 TS/KEY 直连 CDN 提速
+		if !requireProxy && !isSubPlaylist && !isDisguisedImg {
+			return absStr
+		}
+
+		enc := base64.RawURLEncoding.EncodeToString([]byte(absStr))
 		return proxyPrefix + "/seg" + ext + "?u=" + enc
 	}
 

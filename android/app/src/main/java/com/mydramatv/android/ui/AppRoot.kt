@@ -43,6 +43,9 @@ private data class PlayerSession(
     val title: String,
     val episodes: List<PlayableEpisode>,
     val startIndex: Int,
+    val isVerticalContent: Boolean = true,
+    val subtitleMeta: String = "",
+    val description: String = "",
     val resolver: suspend (PlayableEpisode) -> Pair<String, String>
 )
 
@@ -113,6 +116,9 @@ fun AppRoot(baseUrl: String) {
                         title = session.title,
                         episodes = session.episodes,
                         initialIndex = session.startIndex,
+                        isVerticalContent = session.isVerticalContent,
+                        subtitleMeta = session.subtitleMeta,
+                        description = session.description,
                         resolveUrl = session.resolver,
                         onEpisodeChanged = { idx, epTitle ->
                             prefs.saveWatchProgress(
@@ -223,12 +229,15 @@ fun AppRoot(baseUrl: String) {
                                             prefs.setDarkTheme(darkTheme)
                                         },
                                         onOpenSettings = { showSettings = true },
-                                        onPlay = { siteKey, vodId, flag, title, episodes, startIdx ->
+                                        onPlay = { siteKey, vodId, flag, title, meta, desc, episodes, startIdx ->
                                             playerSession = PlayerSession(
                                                 historyKey = "vod:${siteKey}:${vodId}",
                                                 title = title,
                                                 episodes = episodes,
                                                 startIndex = startIdx,
+                                                isVerticalContent = false,
+                                                subtitleMeta = meta,
+                                                description = desc,
                                                 resolver = { ep -> api.tvResolvePlay(siteKey, flag, ep.rawUrl) }
                                             )
                                         }

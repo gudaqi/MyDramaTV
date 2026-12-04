@@ -51,7 +51,16 @@ fun VodScreen(
     darkTheme: Boolean,
     onToggleTheme: () -> Unit,
     onOpenSettings: () -> Unit,
-    onPlay: (siteKey: String, vodId: String, flag: String, title: String, episodes: List<PlayableEpisode>, startIndex: Int) -> Unit
+    onPlay: (
+        siteKey: String,
+        vodId: String,
+        flag: String,
+        title: String,
+        meta: String,
+        desc: String,
+        episodes: List<PlayableEpisode>,
+        startIndex: Int
+    ) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val ext = LocalAppColors.current
@@ -374,13 +383,28 @@ fun VodScreen(
                     }
                     val resumeIdx = watchRecord?.episodeIndex?.takeIf { it in playable.indices }
 
+                    val vodMeta = listOfNotNull(
+                        displayVod.year.takeIf { it.isNotEmpty() },
+                        displayVod.area.takeIf { it.isNotEmpty() },
+                        displayVod.remarks.takeIf { it.isNotEmpty() }
+                    ).joinToString(" · ")
+
                     if (resumeIdx != null) {
                         Spacer(Modifier.height(10.dp))
                         Button(
                             onClick = {
                                 val flag = route?.flag.orEmpty()
                                 detailTarget = null
-                                onPlay(targetSiteKey, displayVod.id, flag, detail.vod.title, playable, resumeIdx)
+                                onPlay(
+                                    targetSiteKey,
+                                    displayVod.id,
+                                    flag,
+                                    detail.vod.title,
+                                    vodMeta,
+                                    displayVod.content,
+                                    playable,
+                                    resumeIdx
+                                )
                             },
                             shape = RoundedCornerShape(18.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = ext.accent),
@@ -409,7 +433,16 @@ fun VodScreen(
                                     .clickable {
                                         val flag = route?.flag.orEmpty()
                                         detailTarget = null
-                                        onPlay(targetSiteKey, displayVod.id, flag, detail.vod.title, playable, idx)
+                                        onPlay(
+                                            targetSiteKey,
+                                            displayVod.id,
+                                            flag,
+                                            detail.vod.title,
+                                            vodMeta,
+                                            displayVod.content,
+                                            playable,
+                                            idx
+                                        )
                                     }
                                     .padding(vertical = 10.dp, horizontal = 4.dp),
                                 contentAlignment = Alignment.Center

@@ -16,7 +16,15 @@ jobs:
       - name: 拉取代码
         uses: actions/checkout@v4
 
+      - name: 缓存已编译的 Go 核心 core.aar（未改 Go 代码时跳过耗时编译）
+        id: cache-core-aar
+        uses: actions/cache@v4
+        with:
+          path: android/app/libs/core.aar
+          key: core-aar-arm64-${{ hashFiles('core/**') }}
+
       - name: 配置 Go 环境
+        if: steps.cache-core-aar.outputs.cache-hit != 'true'
         uses: actions/setup-go@v5
         with:
           go-version: 'stable'
@@ -43,7 +51,8 @@ jobs:
             echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> $GITHUB_ENV
           fi
 
-      - name: 安装 gomobile 并编译共享核心 core.aar
+      - name: 安装 gomobile 并编译共享核心 core.aar（arm64 瘦身提速）
+        if: steps.cache-core-aar.outputs.cache-hit != 'true'
         working-directory: core
         run: |
           go install golang.org/x/mobile/cmd/gomobile@latest
@@ -54,7 +63,7 @@ jobs:
           gomobile init
           mkdir -p ../android/app/libs
           gomobile bind -v \
-            -target=android/arm64,android/arm \
+            -target=android/arm64 \
             -androidapi 26 \
             -javapkg=com.mydramatv.core \
             -o ../android/app/libs/core.aar \
@@ -77,7 +86,7 @@ jobs:
           tag_name: latest
           name: 轻影 Android 最新版
           body: |
-            轻影（Android 手机版）自动构建安装包，直接点击下方 `.apk` 文件即可下载安装，无需解压。
+            轻影（Android 手机版）自动构建安装包（arm64 瘦身版），直接点击下方 `.apk` 文件即可下载安装，无需解压。
           files: android/app/build/outputs/apk/debug/QingYing-android.apk
           make_latest: true
 
