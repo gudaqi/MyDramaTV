@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,10 +27,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -46,12 +51,14 @@ import kotlinx.coroutines.launch
 
 /**
  * 统一原生硬件解码播放页，基于 AndroidX Media3 ExoPlayer，
- * 支持红果短剧 CENC 流式解密播放、影视点播 m3u8 播放、代理失败自动回退直链、倍速切换、横竖屏全屏与自动连播。
+ * 支持红果短剧 CENC 流式解密播放、影视点播 m3u8 播放、代理失败自动回退直链、
+ * 省流量智能缓冲、横屏沉浸式隐藏状态栏与导航栏、侧滑返回手势及本机续播记录回调。
  *
  * @param title 当前播放的剧集或影片总标题
  * @param episodes 全部可播放分集列表
  * @param initialIndex 初始起播分集索引
  * @param resolveUrl 异步解析单集播放地址的回调函数，返回 Pair(主播放地址, 可选备用直链地址)
+ * @param onEpisodeChanged 切换或起播某一分集时的回调，用于更新本机轻量续播记录
  * @param onBack 返回上一页回调
  */
 @OptIn(UnstableApi::class)
@@ -61,9 +68,11 @@ fun VideoPlayerScreen(
     episodes: List<PlayableEpisode>,
     initialIndex: Int,
     resolveUrl: suspend (PlayableEpisode) -> Pair<String, String>,
+    onEpisodeChanged: (index: Int, epTitle: String) -> Unit = { _, _ -> },
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
 
     var currentIndex by remember { mutableIntStateOf(initialIndex.coerceIn(0, (episodes.size - 1).coerceAtLeast(0))) }
@@ -74,18 +83,45 @@ fun VideoPlayerScreen(
     var showEpisodeSheet by remember { mutableStateOf(false) }
     var fallbackUrl by remember { mutableStateOf("") }
     var usedFallback by remember { mutableStateOf(false) }
-    // 下一集预解析缓存：当前集起播后后台提前准备好下一集地址，切集/自动连播几乎零等待
     val prefetchedUrls = remember(episodes) { mutableMapOf<Int, Pair<String, String>>() }
 
+    /**
+     * 切换横竖屏并控制全屏沉浸式系统栏显隐。
+     *
+     * @param landscape true 为横屏沉浸全屏，false 为竖屏并恢复系统栏
+     */
+    fun applyOrientation(landscape: Boolean) {
+        isLandscape = landscape
+        val act = context as? Activity
+        act?.requestedOrientation = if (landscape) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        act?.window?.let { win ->
+            val controller = WindowCompat.getInsetsController(win, view)
+            if (landscape) {
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
+    // 侧滑返回拦截：横屏全屏先退回竖屏，再返回上一页
+    BackHandler {
+        if (isLandscape) {
+            applyOrientation(false)
+        } else {
+            onBack()
+        }
+    }
+
     val exoPlayer = remember(context) {
-        // 省流量高流畅缓冲策略：1 秒极速起播，最多仅超前缓冲 15 秒（划走或退出绝不多耗流量）
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                6_000,   // 最小保持 6 秒缓冲，保证流畅不卡顿
-                15_000,  // 最大仅缓冲 15 秒，杜绝提前把整集/整部片下完浪费流量和内存
-                1_000,   // 首次起播仅需 1 秒即可出画
-                1_800    // 偶发卡顿 1.8 秒快速续播
-            )
+            .setBufferDurationsMs(6_000, 15_000, 1_000, 1_800)
             .build()
         val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
@@ -95,12 +131,9 @@ fun VideoPlayerScreen(
             .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
             .build()
-            .apply {
-                playWhenReady = true
-            }
+            .apply { playWhenReady = true }
     }
 
-    // 监听播完事件实现自动连播下一集，以及捕获解码/网络错误
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -128,13 +161,18 @@ fun VideoPlayerScreen(
         onDispose {
             exoPlayer.removeListener(listener)
             exoPlayer.release()
-            (context as? Activity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            val act = context as? Activity
+            act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            act?.window?.let { win ->
+                WindowCompat.getInsetsController(win, view).show(WindowInsetsCompat.Type.systemBars())
+            }
         }
     }
 
-    // 切换分集时优先命中预解析缓存实现秒切，并在起播后后台静默预热下一集
     LaunchedEffect(currentIndex, episodes) {
         val ep = episodes.getOrNull(currentIndex) ?: return@LaunchedEffect
+        onEpisodeChanged(currentIndex, ep.title.ifEmpty { "第${currentIndex + 1}集" })
+
         loading = true
         errorMsg = ""
         fallbackUrl = ""
@@ -157,7 +195,7 @@ fun VideoPlayerScreen(
         }
         loading = false
 
-        // 省流量智能预热：仅当用户实际观看到当前集 65%（或最后 25 秒）时，才后台静默预解析下一集
+        // 省流量智能预热：仅在观看到当前集 65% 或最后 25 秒时才静默预解析下一集
         val nextIdx = currentIndex + 1
         val nextEp = episodes.getOrNull(nextIdx)
         if (nextEp != null && !prefetchedUrls.containsKey(nextIdx)) {
@@ -200,7 +238,6 @@ fun VideoPlayerScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // 顶部柔和渐变浮层与快捷操作栏
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -213,7 +250,11 @@ fun VideoPlayerScreen(
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(
+                onClick = {
+                    if (isLandscape) applyOrientation(false) else onBack()
+                }
+            ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
             }
             Column(modifier = Modifier.weight(1f)) {
@@ -236,7 +277,6 @@ fun VideoPlayerScreen(
                 }
             }
 
-            // 倍速循环按钮（1.0x -> 1.25x -> 1.5x -> 2.0x）
             TextButton(
                 onClick = {
                     speed = when (speed) {
@@ -264,17 +304,7 @@ fun VideoPlayerScreen(
                 }
             }
 
-            IconButton(
-                onClick = {
-                    val act = context as? Activity
-                    isLandscape = !isLandscape
-                    act?.requestedOrientation = if (isLandscape) {
-                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                    } else {
-                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                    }
-                }
-            ) {
+            IconButton(onClick = { applyOrientation(!isLandscape) }) {
                 Icon(
                     imageVector = if (isLandscape) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
                     contentDescription = "切换横竖屏",
@@ -296,7 +326,7 @@ fun VideoPlayerScreen(
                     .align(Alignment.Center)
                     .padding(24.dp),
                 colors = CardDefaults.cardColors(containerColor = Color(0xDD1A1A20)),
-                shape = RoundedCornerShape(16.dp)
+                shape = RoundedCornerShape(14.dp)
             ) {
                 Column(
                     modifier = Modifier.padding(20.dp),
@@ -329,7 +359,6 @@ fun VideoPlayerScreen(
         }
     }
 
-    // 选集底部抽屉
     if (showEpisodeSheet) {
         ModalBottomSheet(onDismissRequest = { showEpisodeSheet = false }) {
             Column(
@@ -352,7 +381,7 @@ fun VideoPlayerScreen(
                     itemsIndexed(episodes) { idx, ep ->
                         val selected = idx == currentIndex
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(8.dp),
                             color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier.clickable {
                                 currentIndex = idx

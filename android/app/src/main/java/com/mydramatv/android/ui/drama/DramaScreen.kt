@@ -1,6 +1,5 @@
 package com.mydramatv.android.ui.drama
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -8,7 +7,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
@@ -23,38 +21,44 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.mydramatv.android.data.ApiClient
 import com.mydramatv.android.data.DramaSeries
-import com.mydramatv.android.ui.components.CapsuleSearchBar
-import com.mydramatv.android.ui.components.ElegantPillChip
+import com.mydramatv.android.ui.DramaTabState
+import com.mydramatv.android.ui.components.HomeSearchTopBar
 import com.mydramatv.android.ui.components.SoftIconButton
+import com.mydramatv.android.ui.components.UnderlineTabItem
 import com.mydramatv.android.ui.theme.LocalAppColors
 import kotlinx.coroutines.launch
 
 /**
- * 红果短剧首页，采用 3:4 高质感竖版海报书架、精致搜索胶囊与按需触底分页加载（绝不预加载多余流量）。
+ * 红果短剧首页：B站式单行融合搜索顶栏 + 紧贴下划线 Tab + 浅灰画布纯白实体海报卡，
+ * 切 Tab 保持状态与滚动位置不重复耗流量，仅触底按需翻页。
  *
  * @param api 本地 Go 核心 API 客户端
- * @param onSelectSeries 点击任意短剧海报后的回调，进入详情选集页
+ * @param state 跨 Tab 保活的短剧页面状态容器
+ * @param darkTheme 当前是否为深色模式
+ * @param onToggleTheme 切换日夜模式回调
+ * @param onOpenSettings 打开设置页回调
+ * @param onSelectSeries 点击任意短剧卡片回调
  */
 @Composable
 fun DramaScreen(
     api: ApiClient,
+    state: DramaTabState,
+    darkTheme: Boolean,
+    onToggleTheme: () -> Unit,
+    onOpenSettings: () -> Unit,
     onSelectSeries: (DramaSeries) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    val gridState = rememberLazyGridState()
+    val ext = LocalAppColors.current
 
-    var activeTab by remember { mutableIntStateOf(0) } // 0: 精选推荐, 1: 热播榜单
-    var searchQuery by remember { mutableStateOf("") }
-    var submittedQuery by remember { mutableStateOf("") }
-
-    var items by remember { mutableStateOf<List<DramaSeries>>(emptyList()) }
-    var cursor by remember { mutableStateOf("") }
-    var hasMore by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
+
+    val requestKey = "${state.activeTab}|${state.submittedQuery}"
 
     /**
      * 按需加载第一页或下一页红果短剧数据。
@@ -66,17 +70,18 @@ fun DramaScreen(
         scope.launch {
             loading = true
             errorMsg = ""
-            val nextCursor = if (reset) "" else cursor
+            val nextCursor = if (reset) "" else state.cursor
             runCatching {
                 when {
-                    submittedQuery.isNotEmpty() -> api.hgSearch(submittedQuery, nextCursor)
-                    activeTab == 1 -> api.hgRank(nextCursor)
+                    state.submittedQuery.isNotEmpty() -> api.hgSearch(state.submittedQuery, nextCursor)
+                    state.activeTab == 1 -> api.hgRank(nextCursor)
                     else -> api.hgDiscover("", nextCursor)
                 }
             }.onSuccess { page ->
-                items = if (reset) page.items else items + page.items
-                cursor = page.cursor
-                hasMore = page.hasMore
+                state.items = if (reset) page.items else state.items + page.items
+                state.cursor = page.cursor
+                state.hasMore = page.hasMore
+                state.loadedKey = requestKey
             }.onFailure { err ->
                 errorMsg = err.message ?: "加载失败，请稍后重试"
             }
@@ -84,16 +89,19 @@ fun DramaScreen(
         }
     }
 
-    LaunchedEffect(activeTab, submittedQuery) {
-        loadData(reset = true)
+    // 仅当首次加载或切换榜单/搜索词变化时才请求网络；切换底部 Tab 回来秒开不重复耗流量
+    LaunchedEffect(requestKey) {
+        if (state.loadedKey != requestKey || state.items.isEmpty()) {
+            loadData(reset = true)
+        }
     }
 
-    // 仅当用户真正滑动接近列表底部时才按需加载下一页，节省流量且浏览顺滑
+    // 仅当用户真正滑动接近列表底部时才按需请求下一页
     val shouldLoadMore by remember {
         derivedStateOf {
-            val total = gridState.layoutInfo.totalItemsCount
-            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            total > 0 && lastVisible >= total - 4 && hasMore && !loading
+            val total = state.gridState.layoutInfo.totalItemsCount
+            val lastVisible = state.gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            total > 0 && lastVisible >= total - 4 && state.hasMore && !loading
         }
     }
     LaunchedEffect(shouldLoadMore) {
@@ -102,50 +110,52 @@ fun DramaScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 14.dp)
-    ) {
-        CapsuleSearchBar(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = "搜索红果免费短剧 / 漫剧",
-            onSearch = { submittedQuery = searchQuery.trim() },
+    Column(modifier = Modifier.fillMaxSize()) {
+        // B站首页式单行融合顶栏（品牌字 + 搜索条 + 日夜切换 + 设置）
+        HomeSearchTopBar(
+            searchValue = state.searchQuery,
+            onSearchValueChange = { state.searchQuery = it },
+            placeholder = "搜索红果短剧、漫剧",
+            onSearch = { state.submittedQuery = state.searchQuery.trim() },
             onClear = {
-                searchQuery = ""
-                submittedQuery = ""
-            }
+                state.searchQuery = ""
+                state.submittedQuery = ""
+            },
+            darkTheme = darkTheme,
+            onToggleTheme = onToggleTheme,
+            onOpenSettings = onOpenSettings
         )
 
-        Spacer(Modifier.height(10.dp))
-
+        // 紧贴顶栏的清爽下划线 Tab 行 + 右侧刷新按钮
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(ext.barBg)
+                .padding(start = 10.dp, end = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ElegantPillChip(
+            UnderlineTabItem(
                 text = "精选推荐",
-                selected = submittedQuery.isEmpty() && activeTab == 0,
+                selected = state.submittedQuery.isEmpty() && state.activeTab == 0,
                 onClick = {
-                    submittedQuery = ""
-                    searchQuery = ""
-                    activeTab = 0
+                    state.submittedQuery = ""
+                    state.searchQuery = ""
+                    state.activeTab = 0
                 }
             )
-            ElegantPillChip(
+            UnderlineTabItem(
                 text = "热播榜单",
-                selected = submittedQuery.isEmpty() && activeTab == 1,
+                selected = state.submittedQuery.isEmpty() && state.activeTab == 1,
                 onClick = {
-                    submittedQuery = ""
-                    searchQuery = ""
-                    activeTab = 1
+                    state.submittedQuery = ""
+                    state.searchQuery = ""
+                    state.activeTab = 1
                 }
             )
-            if (submittedQuery.isNotEmpty()) {
-                ElegantPillChip(
-                    text = "搜索：$submittedQuery",
+            if (state.submittedQuery.isNotEmpty()) {
+                UnderlineTabItem(
+                    text = "搜索：${state.submittedQuery}",
                     selected = true,
                     onClick = {}
                 )
@@ -160,40 +170,44 @@ fun DramaScreen(
                 )
             }
         }
+        HorizontalDivider(thickness = 0.5.dp, color = ext.divider)
 
-        Spacer(Modifier.height(10.dp))
-
+        // 内容区：浅灰画布 + 3 列纯白实体卡片
         when {
-            loading && items.isEmpty() -> {
+            loading && state.items.isEmpty() -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(strokeWidth = 2.5.dp)
+                    CircularProgressIndicator(strokeWidth = 2.5.dp, color = ext.accent)
                 }
             }
-            errorMsg.isNotEmpty() && items.isEmpty() -> {
+            errorMsg.isNotEmpty() && state.items.isEmpty() -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(text = errorMsg, color = MaterialTheme.colorScheme.error)
+                        Text(text = errorMsg, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                         Spacer(Modifier.height(12.dp))
-                        Button(onClick = { loadData(reset = true) }, shape = RoundedCornerShape(20.dp)) {
-                            Text("重新加载")
+                        Button(
+                            onClick = { loadData(reset = true) },
+                            shape = RoundedCornerShape(20.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = ext.accent)
+                        ) {
+                            Text("重新加载", color = Color.White)
                         }
                     }
                 }
             }
             else -> {
                 LazyVerticalGrid(
-                    state = gridState,
+                    state = state.gridState,
                     columns = GridCells.Fixed(3),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    contentPadding = PaddingValues(bottom = 96.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(10.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    itemsIndexed(items, key = { idx, s -> "${idx}_${s.id}" }) { _, series ->
+                    itemsIndexed(state.items, key = { idx, s -> "${idx}_${s.id}" }) { _, series ->
                         DramaPosterCard(series = series, onClick = { onSelectSeries(series) })
                     }
 
-                    if (loading && items.isNotEmpty()) {
+                    if (loading && state.items.isNotEmpty()) {
                         item(span = { GridItemSpan(3) }) {
                             Box(
                                 modifier = Modifier
@@ -201,7 +215,11 @@ fun DramaScreen(
                                     .padding(vertical = 14.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = ext.accent
+                                )
                             }
                         }
                     }
@@ -212,7 +230,7 @@ fun DramaScreen(
 }
 
 /**
- * 3:4 竖版高质感短剧海报卡片，带极细描边、暗角渐变与毛玻璃角标。
+ * 哔哩哔哩同款白底实体竖版海报卡片：圆角 8dp、封面铺满上部、下方留白排清晰标题。
  *
  * @param series 单部短剧数据对象
  * @param onClick 点击卡片回调
@@ -222,21 +240,21 @@ private fun DramaPosterCard(
     series: DramaSeries,
     onClick: () -> Unit
 ) {
-    val extColors = LocalAppColors.current
-    Column(
+    val ext = LocalAppColors.current
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surface,
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
     ) {
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            border = BorderStroke(1.dp, extColors.cardBorder),
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(0.74f)
-        ) {
-            Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(0.75f)
+                    .background(ext.inputBg)
+            ) {
                 if (series.coverUrl.isNotEmpty()) {
                     AsyncImage(
                         model = series.coverUrl,
@@ -246,15 +264,14 @@ private fun DramaPosterCard(
                     )
                 }
 
-                // 底部柔和暗角渐变
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
+                        .height(34.dp)
                         .align(Alignment.BottomCenter)
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))
+                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))
                             )
                         )
                 )
@@ -265,13 +282,13 @@ private fun DramaPosterCard(
                 if (badge.isNotEmpty()) {
                     Text(
                         text = badge,
-                        color = Color.White.copy(alpha = 0.94f),
-                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        fontSize = 10.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(horizontal = 7.dp, vertical = 5.dp)
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
                     )
                 }
 
@@ -279,28 +296,37 @@ private fun DramaPosterCard(
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .clip(RoundedCornerShape(bottomStart = 10.dp))
-                            .background(extColors.accentBrush())
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .padding(4.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(ext.accent.copy(alpha = 0.92f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
                     ) {
                         Text(
                             text = series.score,
                             color = Color.White,
-                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                 }
             }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 7.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    text = series.title,
+                    fontSize = 12.5.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    minLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = series.title,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onBackground,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }

@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-android:
     runs-on: ubuntu-latest
@@ -64,11 +67,23 @@ jobs:
 
       - name: 编译 Android APK
         working-directory: android
-        run: gradle assembleDebug --no-daemon
+        run: |
+          gradle assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/QingYing-android.apk
 
-      - name: 上传 APK 产物（仅私有仓库本人可见可下载）
+      - name: 直接发布 APK 到私有 Releases（免解压直下）
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: 轻影 Android 最新版
+          body: |
+            轻影（Android 手机版）自动构建安装包，直接点击下方 `.apk` 文件即可下载安装，无需解压。
+          files: android/app/build/outputs/apk/debug/QingYing-android.apk
+          make_latest: true
+
+      - name: 备份上传 APK 产物到 Actions
         uses: actions/upload-artifact@v4
         with:
-          name: MyDramaTV-Android-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: QingYing-Android-APK
+          path: android/app/build/outputs/apk/debug/QingYing-android.apk
           retention-days: 30

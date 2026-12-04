@@ -6,115 +6,121 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import com.mydramatv.android.data.AppMode
 
-// 复刻 MyDouyin 电脑版「纯黑黑洞」与「极净瓷白」双主题高级质感色板
-private val VoidBackground = Color(0xFF09090B)
-private val VoidSurface = Color(0xFF131317)
-private val VoidSurfaceVariant = Color(0xFF1C1C22)
+// 参考主流国产视频 App（哔哩哔哩）的清爽日间 / 柔炭夜间统一色板，摒弃杂乱霓虹渐变
+val BrandPink = Color(0xFFFB7299)
+val BrandPinkDark = Color(0xFFE85A83)
 
-private val PorcelainBackground = Color(0xFFF5F6FA)
-private val PorcelainSurface = Color(0xFFFFFFFF)
-private val PorcelainSurfaceVariant = Color(0xFFECEEF4)
+private val LightCanvas = Color(0xFFF1F2F3)
+private val LightSurface = Color(0xFFFFFFFF)
+private val LightInputBg = Color(0xFFF1F2F3)
+private val LightTextPrimary = Color(0xFF18191C)
+private val LightTextSecondary = Color(0xFF61666D)
+private val LightTextMuted = Color(0xFF9499A0)
+private val LightDivider = Color(0xFFE3E5E7)
+private val LightSoftPink = Color(0xFFFFEDF2)
 
-private val DramaStart = Color(0xFFF43F5E)
-private val DramaEnd = Color(0xFFFB7185)
-
-private val LiveTvStart = Color(0xFF2563EB)
-private val LiveTvEnd = Color(0xFF38BDF8)
-
-private val VodStart = Color(0xFF6366F1)
-private val VodEnd = Color(0xFF8B5CF6)
+private val DarkCanvas = Color(0xFF17181A)
+private val DarkSurface = Color(0xFF222327)
+private val DarkInputBg = Color(0xFF2C2E33)
+private val DarkTextPrimary = Color(0xFFE7E9EB)
+private val DarkTextSecondary = Color(0xFFA2A7AE)
+private val DarkTextMuted = Color(0xFF757A82)
+private val DarkDivider = Color(0xFF2F3136)
+private val DarkSoftPink = Color(0x2EFB7299)
 
 /**
- * 扩展语义色板，提供极细描边色、氛围渐变与悬浮底栏背景色，增强界面高级质感。
+ * 扩展语义色板，提供分割线、顶栏/底栏纯色面、输入框轻底与浅粉选中容器色。
  */
 data class AppExtendedColors(
     val isDark: Boolean,
-    val cardBorder: Color,
-    val navBarBackground: Color,
-    val accentStart: Color,
-    val accentEnd: Color
-) {
-    /**
-     * 构造当前模式的横向主题渐变画刷，用于高亮胶囊、主按钮与角标。
-     *
-     * @return 水平线性渐变 Brush
-     */
-    fun accentBrush(): Brush = Brush.horizontalGradient(listOf(accentStart, accentEnd))
-}
+    val barBg: Color,
+    val inputBg: Color,
+    val divider: Color,
+    val textMuted: Color,
+    val softAccentBg: Color,
+    val accent: Color
+)
 
 val LocalAppColors = staticCompositionLocalOf {
     AppExtendedColors(
-        isDark = true,
-        cardBorder = Color.White.copy(alpha = 0.08f),
-        navBarBackground = Color(0xEE15151B),
-        accentStart = DramaStart,
-        accentEnd = DramaEnd
+        isDark = false,
+        barBg = LightSurface,
+        inputBg = LightInputBg,
+        divider = LightDivider,
+        textMuted = LightTextMuted,
+        softAccentBg = LightSoftPink,
+        accent = BrandPink
     )
 }
 
 /**
- * 根据当前业务模式返回起止渐变强调色对。
+ * 应用全局主题容器：统一使用清爽樱花粉主色与柔灰画布/纯白卡片层级（支持一键切换柔炭深色模式）。
  *
- * @param mode 当前应用模式
- * @return Pair(起始强调色, 结束强调色)
- */
-fun accentGradientForMode(mode: AppMode): Pair<Color, Color> = when (mode) {
-    AppMode.DRAMA -> DramaStart to DramaEnd
-    AppMode.LIVE_TV -> LiveTvStart to LiveTvEnd
-    AppMode.VOD -> VodStart to VodEnd
-}
-
-/**
- * 应用全局主题容器，复刻 MyDouyin 电脑版的「极净瓷白」浅色与「纯黑黑洞」深色双主题视觉规范。
- *
- * @param darkTheme true 为纯黑黑洞深色主题，false 为极净瓷白浅色主题
- * @param mode 当前所处模式，用于动态切换主题主强调色与氛围渐变
+ * @param darkTheme true 为柔炭深色夜间模式，false 为清爽明亮日间模式
+ * @param mode 当前所处业务模式（保留参数兼容调用，全应用视觉保持高度统一）
  * @param content 主题包裹的子界面内容
  */
 @Composable
 fun MyDramaTVTheme(
     darkTheme: Boolean,
-    mode: AppMode,
+    mode: AppMode = AppMode.DRAMA,
     content: @Composable () -> Unit
 ) {
-    val (accentStart, accentEnd) = accentGradientForMode(mode)
+    @Suppress("UNUSED_VARIABLE")
+    val unusedMode = mode
+
     val colorScheme = if (darkTheme) {
         darkColorScheme(
-            primary = accentStart,
+            primary = BrandPink,
             onPrimary = Color.White,
-            secondary = accentEnd,
-            background = VoidBackground,
-            onBackground = Color(0xFFF4F4F5),
-            surface = VoidSurface,
-            onSurface = Color(0xFFF4F4F5),
-            surfaceVariant = VoidSurfaceVariant,
-            onSurfaceVariant = Color(0xFF9CA3AF)
+            secondary = BrandPinkDark,
+            background = DarkCanvas,
+            onBackground = DarkTextPrimary,
+            surface = DarkSurface,
+            onSurface = DarkTextPrimary,
+            surfaceVariant = DarkInputBg,
+            onSurfaceVariant = DarkTextSecondary,
+            outline = DarkDivider
         )
     } else {
         lightColorScheme(
-            primary = accentStart,
+            primary = BrandPink,
             onPrimary = Color.White,
-            secondary = accentEnd,
-            background = PorcelainBackground,
-            onBackground = Color(0xFF111827),
-            surface = PorcelainSurface,
-            onSurface = Color(0xFF111827),
-            surfaceVariant = PorcelainSurfaceVariant,
-            onSurfaceVariant = Color(0xFF6B7280)
+            secondary = BrandPinkDark,
+            background = LightCanvas,
+            onBackground = LightTextPrimary,
+            surface = LightSurface,
+            onSurface = LightTextPrimary,
+            surfaceVariant = LightInputBg,
+            onSurfaceVariant = LightTextSecondary,
+            outline = LightDivider
         )
     }
 
-    val extended = AppExtendedColors(
-        isDark = darkTheme,
-        cardBorder = if (darkTheme) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f),
-        navBarBackground = if (darkTheme) Color(0xF015151C) else Color(0xF5FFFFFF),
-        accentStart = accentStart,
-        accentEnd = accentEnd
-    )
+    val extended = if (darkTheme) {
+        AppExtendedColors(
+            isDark = true,
+            barBg = DarkSurface,
+            inputBg = DarkInputBg,
+            divider = DarkDivider,
+            textMuted = DarkTextMuted,
+            softAccentBg = DarkSoftPink,
+            accent = BrandPink
+        )
+    } else {
+        AppExtendedColors(
+            isDark = false,
+            barBg = LightSurface,
+            inputBg = LightInputBg,
+            divider = LightDivider,
+            textMuted = LightTextMuted,
+            softAccentBg = LightSoftPink,
+            accent = BrandPink
+        )
+    }
 
     CompositionLocalProvider(LocalAppColors provides extended) {
         MaterialTheme(

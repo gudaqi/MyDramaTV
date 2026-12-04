@@ -4,8 +4,8 @@ import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -17,8 +17,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -31,10 +33,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -46,33 +53,43 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.mydramatv.android.data.ApiClient
 import com.mydramatv.android.data.LiveChannel
-import com.mydramatv.android.data.LiveGroup
-import com.mydramatv.android.ui.components.ElegantPillChip
+import com.mydramatv.android.data.LocalPrefs
+import com.mydramatv.android.ui.LiveTabState
 import com.mydramatv.android.ui.components.SoftIconButton
+import com.mydramatv.android.ui.components.UnderlineTabItem
 import com.mydramatv.android.ui.theme.LocalAppColors
 import kotlinx.coroutines.launch
 
 /**
- * 电视直播页面：采用 16:9 影院顶窗 + 分组胶囊 + 双列频道卡片网格。
- * 遵循省流量原则：进入页面不自动后台偷跑流，点击目标频道才开始按需流式播放，离开页面立即释放连接。
+ * 电视直播页面：紧凑单行顶栏 + 满宽无缝 16:9 顶窗 + 下划线分组 Tab + 清爽白底双列频道卡。
+ * 支持横屏全屏时自动隐藏状态栏和底部导航条、侧滑返回自动退全屏；进入不自动偷跑流，离开立即释放连接。
  *
  * @param api 本地 Go 核心 API 客户端
- * @param liveUrl 用户当前配置的 M3U/TXT 直播源订阅链接
- * @param onOpenSettings 跳转至设置页配置直播源的回调
+ * @param state 跨 Tab 保活的频道列表状态
+ * @param liveUrl 当前配置的 M3U/TXT 直播源地址
+ * @param darkTheme 当前是否为深色模式
+ * @param onToggleTheme 切换日夜模式回调
+ * @param onOpenSettings 打开设置页回调
+ * @param onSaveLiveUrl 一键选用公开直播源的保存回调
+ * @param onFullscreenChange 全屏状态变化回调（通知根布局隐藏或恢复底部导航栏）
  */
 @OptIn(UnstableApi::class)
 @Composable
 fun LiveTvScreen(
     api: ApiClient,
+    state: LiveTabState,
     liveUrl: String,
-    onOpenSettings: () -> Unit
+    darkTheme: Boolean,
+    onToggleTheme: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onSaveLiveUrl: (String) -> Unit,
+    onFullscreenChange: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
-    val extColors = LocalAppColors.current
+    val ext = LocalAppColors.current
 
-    var groups by remember { mutableStateOf<List<LiveGroup>>(emptyList()) }
-    var selectedGroupIdx by remember { mutableIntStateOf(0) }
     var activeChannel by remember { mutableStateOf<LiveChannel?>(null) }
     var activeLineIdx by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
@@ -80,15 +97,41 @@ fun LiveTvScreen(
     var playErr by remember { mutableStateOf("") }
     var isFullscreen by remember { mutableStateOf(false) }
 
+    /**
+     * 切换电视直播横竖屏全屏状态并同步隐藏/恢复系统状态栏与底部导航条。
+     *
+     * @param fullscreen true 进入全屏横屏，false 退出全屏恢复竖屏
+     */
+    fun setFullscreenMode(fullscreen: Boolean) {
+        isFullscreen = fullscreen
+        onFullscreenChange(fullscreen)
+        val act = context as? Activity
+        act?.requestedOrientation = if (fullscreen) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        val window = act?.window
+        if (window != null) {
+            val controller = WindowCompat.getInsetsController(window, view)
+            if (fullscreen) {
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
+    // 全屏态下按返回手势优先退出全屏
+    BackHandler(enabled = isFullscreen) {
+        setFullscreenMode(false)
+    }
+
     val exoPlayer = remember(context) {
-        // 电视直播省流量极速流控：最多只缓冲 8 秒，0.8 秒即出画，6 秒连不上闪电切备用线路
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                3_000,  // 最小缓冲 3 秒
-                8_000,  // 最大缓冲 8 秒，换台几乎零流量浪费
-                800,    // 首次出画 0.8 秒
-                1_500   // 恢复播放 1.5 秒
-            )
+            .setBufferDurationsMs(3_000, 8_000, 800, 1_500)
             .build()
         val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
@@ -98,13 +141,11 @@ fun LiveTvScreen(
             .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
             .build()
-            .apply {
-                playWhenReady = true
-            }
+            .apply { playWhenReady = true }
     }
 
     /**
-     * 播放指定频道的某一条直播线路，失败时自动顺延尝试下一条备用线路。
+     * 播放指定频道的某一条直播线路，失败自动切备用线路。
      *
      * @param ch 目标直播频道
      * @param lineIdx 线路索引
@@ -132,7 +173,7 @@ fun LiveTvScreen(
                 if (ch != null && activeLineIdx + 1 < ch.urls.size) {
                     playChannel(ch, activeLineIdx + 1)
                 } else {
-                    playErr = "当前频道线路暂不可用，请换其他频道或切换直播源"
+                    playErr = "当前频道线路暂不可用，请换台或切换直播源"
                 }
             }
         }
@@ -140,104 +181,151 @@ fun LiveTvScreen(
         onDispose {
             exoPlayer.removeListener(listener)
             exoPlayer.release()
-            (context as? Activity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            onFullscreenChange(false)
+            val act = context as? Activity
+            act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            act?.window?.let { win ->
+                WindowCompat.getInsetsController(win, view).show(WindowInsetsCompat.Type.systemBars())
+            }
         }
     }
 
     /**
-     * 从本地 Go 服务拉取并解析电视直播频道列表（不自动起播视频，零流量浪费）。
+     * 加载并解析电视直播频道列表（不自动起播视频）。
      *
-     * @param force true 表示强制绕过缓存重新联网拉取，false 表示优先读本地缓存秒开
+     * @param force true 强制刷新，false 优先走本地 30 分钟缓存秒开
      */
     fun refreshLive(force: Boolean = false) {
         if (liveUrl.isBlank()) {
-            groups = emptyList()
+            state.groups = emptyList()
+            state.loadedLiveUrl = ""
             return
         }
         scope.launch {
             loading = true
             errorMsg = ""
-            runCatching {
-                api.tvLoadLive(liveUrl, force = force)
-            }.onSuccess { list ->
-                groups = list
-                selectedGroupIdx = 0
-            }.onFailure { err ->
-                errorMsg = err.message ?: "直播源加载失败"
-            }
+            runCatching { api.tvLoadLive(liveUrl, force = force) }
+                .onSuccess { list ->
+                    state.groups = list
+                    state.selectedGroupIdx = 0
+                    state.loadedLiveUrl = liveUrl
+                }
+                .onFailure { err -> errorMsg = err.message ?: "直播源加载失败" }
             loading = false
         }
     }
 
     LaunchedEffect(liveUrl) {
-        refreshLive(force = false)
+        if (liveUrl != state.loadedLiveUrl || state.groups.isEmpty()) {
+            refreshLive(force = false)
+        }
     }
 
-    if (liveUrl.isBlank()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 28.dp, vertical = 40.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, extColors.cardBorder),
-                modifier = Modifier.fillMaxWidth()
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (!isFullscreen) {
+            // 紧凑单行直播顶栏
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ext.barBg)
+                    .statusBarsPadding()
+                    .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(
-                    modifier = Modifier.padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                Text(
+                    text = "轻影",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = ext.accent
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "电视直播",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                SoftIconButton(onClick = onToggleTheme) {
+                    Icon(
+                        imageVector = if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                        contentDescription = "切换日夜模式",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                SoftIconButton(onClick = onOpenSettings) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "设置",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+        }
+
+        if (liveUrl.isBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(56.dp)
-                            .clip(CircleShape)
-                            .background(extColors.accentBrush()),
-                        contentAlignment = Alignment.Center
+                    Column(
+                        modifier = Modifier.padding(22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Icon(
-                            Icons.Default.LiveTv,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(CircleShape)
+                                .background(ext.softAccentBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.LiveTv,
+                                contentDescription = null,
+                                tint = ext.accent,
+                                modifier = Modifier.size(25.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Text("一键选用开源央视 / 卫视源", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "点下方任意公开纯文本 M3U 源即可立刻看电视，也可在设置里填自家 IPTV 地址。",
+                            fontSize = 12.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        text = "配置电视直播源",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "前往设置页可一键选用免费开源的央视/卫视 M3U 直播源，或填入自家 IPTV 地址。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(18.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(extColors.accentBrush())
-                            .clickable(onClick = onOpenSettings)
-                            .padding(horizontal = 22.dp, vertical = 10.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Settings, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("去设置选用直播源", color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(14.dp))
+                        LocalPrefs.PUBLIC_LIVE_PRESETS.forEach { (label, url) ->
+                            OutlinedButton(
+                                onClick = { onSaveLiveUrl(url) },
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 3.dp)
+                            ) {
+                                Text(label, maxLines = 1, fontSize = 12.5.sp, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        TextButton(onClick = onOpenSettings) {
+                            Text("前往设置自定义直播源", color = ext.accent, fontSize = 13.sp)
                         }
                     }
                 }
             }
+            return
         }
-        return
-    }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // 顶部 16:9 影院播放器容器（圆角卡片式，全屏时自动铺满）
+        // 顶部无缝满宽 16:9 影院播放区
         Box(
             modifier = if (isFullscreen) {
                 Modifier
@@ -246,10 +334,8 @@ fun LiveTvScreen(
             } else {
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp)
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.Black)
+                    .background(Color(0xFF111214))
             }
         ) {
             if (activeChannel != null) {
@@ -267,13 +353,12 @@ fun LiveTvScreen(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // 顶部渐变信息与切源/全屏控制栏
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)
+                                listOf(Color.Black.copy(alpha = 0.68f), Color.Transparent)
                             )
                         )
                         .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -281,15 +366,15 @@ fun LiveTvScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(8.dp)
+                            .size(7.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF22C55E))
+                            .background(ext.accent)
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = activeChannel?.let { "${it.name} · 线路 ${activeLineIdx + 1}/${it.urls.size}" }.orEmpty(),
                         color = Color.White,
-                        style = MaterialTheme.typography.labelLarge,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -305,17 +390,7 @@ fun LiveTvScreen(
                             Icon(Icons.Default.SwapHoriz, contentDescription = "切换线路", tint = Color.White)
                         }
                     }
-                    IconButton(
-                        onClick = {
-                            val act = context as? Activity
-                            isFullscreen = !isFullscreen
-                            act?.requestedOrientation = if (isFullscreen) {
-                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                            } else {
-                                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                            }
-                        }
-                    ) {
+                    IconButton(onClick = { setFullscreenMode(!isFullscreen) }) {
                         Icon(
                             imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
                             contentDescription = "全屏",
@@ -328,15 +403,14 @@ fun LiveTvScreen(
                     Text(
                         text = playErr,
                         color = Color.White,
-                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 12.sp,
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
                     )
                 }
             } else {
-                // 未选台时的优雅省流量占位提示
                 Column(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -345,41 +419,38 @@ fun LiveTvScreen(
                         imageVector = Icons.Default.LiveTv,
                         contentDescription = null,
                         tint = Color.White.copy(alpha = 0.45f),
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(34.dp)
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = "点击下方任意频道开始观看（按需加载省流量）",
-                        color = Color.White.copy(alpha = 0.7f),
-                        style = MaterialTheme.typography.bodySmall
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 12.sp
                     )
                 }
             }
         }
 
         if (!isFullscreen) {
-            Spacer(Modifier.height(10.dp))
-
-            // 频道分组胶囊栏
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp),
+                    .background(ext.barBg)
+                    .padding(start = 10.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    itemsIndexed(groups) { idx, grp ->
-                        ElegantPillChip(
+                    itemsIndexed(state.groups) { idx, grp ->
+                        UnderlineTabItem(
                             text = grp.name.ifEmpty { "默认" },
-                            selected = idx == selectedGroupIdx,
-                            onClick = { selectedGroupIdx = idx }
+                            selected = idx == state.selectedGroupIdx,
+                            onClick = { state.selectedGroupIdx = idx }
                         )
                     }
                 }
-                Spacer(Modifier.width(8.dp))
                 SoftIconButton(onClick = { refreshLive(force = true) }) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
@@ -389,70 +460,75 @@ fun LiveTvScreen(
                     )
                 }
             }
-
-            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = ext.divider)
 
             when {
                 loading -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(strokeWidth = 2.5.dp)
+                        CircularProgressIndicator(strokeWidth = 2.5.dp, color = ext.accent)
                     }
                 }
                 errorMsg.isNotEmpty() -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(text = errorMsg, color = MaterialTheme.colorScheme.error)
+                            Text(text = errorMsg, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                             Spacer(Modifier.height(10.dp))
-                            Button(onClick = { refreshLive(force = true) }, shape = RoundedCornerShape(20.dp)) {
-                                Text("重试")
+                            Button(
+                                onClick = { refreshLive(force = true) },
+                                shape = RoundedCornerShape(18.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = ext.accent)
+                            ) {
+                                Text("重试", color = Color.White)
                             }
                         }
                     }
                 }
                 else -> {
-                    val channels = groups.getOrNull(selectedGroupIdx)?.channels.orEmpty()
+                    val channels = state.groups.getOrNull(state.selectedGroupIdx)?.channels.orEmpty()
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(2),
-                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 96.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(channels) { ch ->
                             val selected = activeChannel?.name == ch.name && activeChannel?.group == ch.group
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                } else {
-                                    MaterialTheme.colorScheme.surface
-                                },
-                                border = BorderStroke(
-                                    width = if (selected) 1.5.dp else 1.dp,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else extColors.cardBorder
-                                ),
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (selected) ext.softAccentBg else MaterialTheme.colorScheme.surface,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { playChannel(ch, 0) }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    if (selected) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(3.dp)
+                                                .height(22.dp)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(ext.accent)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                    }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = ch.name,
-                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontSize = 13.5.sp,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            color = if (selected) ext.accent else MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Spacer(Modifier.height(2.dp))
                                         Text(
                                             text = if (selected) "正在播放" else "${ch.urls.size} 条线路",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            fontSize = 11.sp,
+                                            color = if (selected) ext.accent else ext.textMuted
                                         )
                                     }
                                 }
