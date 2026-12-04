@@ -10,9 +10,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.LocalMovies
 import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.outlined.LiveTv
-import androidx.compose.material.icons.outlined.LocalMovies
-import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.LiveTv as OutlinedLiveTv
+import androidx.compose.material.icons.outlined.LocalMovies as OutlinedLocalMovies
+import androidx.compose.material.icons.outlined.PlayCircle as OutlinedPlayCircle
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -281,7 +281,7 @@ private fun NativeBottomNavBar(
             BottomTabButton(
                 label = "短剧",
                 selectedIcon = Icons.Filled.PlayCircle,
-                unselectedIcon = Icons.Outlined.PlayCircle,
+                unselectedIcon = Icons.Outlined.OutlinedPlayCircle,
                 selected = currentMode == AppMode.DRAMA,
                 onClick = { onSelectMode(AppMode.DRAMA) },
                 modifier = Modifier.weight(1f)
@@ -289,7 +289,7 @@ private fun NativeBottomNavBar(
             BottomTabButton(
                 label = "直播",
                 selectedIcon = Icons.Filled.LiveTv,
-                unselectedIcon = Icons.Outlined.LiveTv,
+                unselectedIcon = Icons.Outlined.OutlinedLiveTv,
                 selected = currentMode == AppMode.LIVE_TV,
                 onClick = { onSelectMode(AppMode.LIVE_TV) },
                 modifier = Modifier.weight(1f)
@@ -297,7 +297,7 @@ private fun NativeBottomNavBar(
             BottomTabButton(
                 label = "影视",
                 selectedIcon = Icons.Filled.LocalMovies,
-                unselectedIcon = Icons.Outlined.LocalMovies,
+                unselectedIcon = Icons.Outlined.OutlinedLocalMovies,
                 selected = currentMode == AppMode.VOD,
                 onClick = { onSelectMode(AppMode.VOD) },
                 modifier = Modifier.weight(1f)
