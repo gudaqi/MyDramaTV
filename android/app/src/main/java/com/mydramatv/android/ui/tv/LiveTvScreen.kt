@@ -322,10 +322,8 @@ fun LiveTvScreen(
                     }
                 }
             }
-            return
-        }
-
-        // 顶部无缝满宽 16:9 影院播放区
+        } else {
+            // 顶部无缝满宽 16:9 影院播放区
         Box(
             modifier = if (isFullscreen) {
                 Modifier
@@ -383,8 +381,9 @@ fun LiveTvScreen(
                     if ((activeChannel?.urls?.size ?: 0) > 1) {
                         IconButton(
                             onClick = {
-                                val ch = activeChannel ?: return@IconButton
-                                playChannel(ch, (activeLineIdx + 1) % ch.urls.size)
+                                activeChannel?.let { ch ->
+                                    playChannel(ch, (activeLineIdx + 1) % ch.urls.size)
+                                }
                             }
                         ) {
                             Icon(Icons.Default.SwapHoriz, contentDescription = "切换线路", tint = Color.White)
@@ -537,6 +536,7 @@ fun LiveTvScreen(
                     }
                 }
             }
+        }
         }
     }
 }
