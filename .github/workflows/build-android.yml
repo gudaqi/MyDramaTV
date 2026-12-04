@@ -68,7 +68,7 @@ jobs:
       - name: 编译 Android APK
         working-directory: android
         run: |
-          gradle assembleDebug --no-daemon
+          gradle assembleDebug --no-daemon --console=plain
           cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/QingYing-android.apk
 
       - name: 直接发布 APK 到私有 Releases（免解压直下）

@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
                     .build()
             }
             .diskCache {
-                DiskCache.Builder(applicationContext)
+                DiskCache.Builder()
                     .directory(cacheDir.resolve("poster_cache"))
                     .maxSizeBytes(60L * 1024L * 1024L)
                     .build()

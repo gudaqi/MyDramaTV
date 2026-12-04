@@ -10,9 +10,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.LocalMovies
 import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.outlined.LiveTv as OutlinedLiveTv
-import androidx.compose.material.icons.outlined.LocalMovies as OutlinedLocalMovies
-import androidx.compose.material.icons.outlined.PlayCircle as OutlinedPlayCircle
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -280,24 +277,21 @@ private fun NativeBottomNavBar(
         ) {
             BottomTabButton(
                 label = "短剧",
-                selectedIcon = Icons.Filled.PlayCircle,
-                unselectedIcon = Icons.Outlined.OutlinedPlayCircle,
+                icon = Icons.Filled.PlayCircle,
                 selected = currentMode == AppMode.DRAMA,
                 onClick = { onSelectMode(AppMode.DRAMA) },
                 modifier = Modifier.weight(1f)
             )
             BottomTabButton(
                 label = "直播",
-                selectedIcon = Icons.Filled.LiveTv,
-                unselectedIcon = Icons.Outlined.OutlinedLiveTv,
+                icon = Icons.Filled.LiveTv,
                 selected = currentMode == AppMode.LIVE_TV,
                 onClick = { onSelectMode(AppMode.LIVE_TV) },
                 modifier = Modifier.weight(1f)
             )
             BottomTabButton(
                 label = "影视",
-                selectedIcon = Icons.Filled.LocalMovies,
-                unselectedIcon = Icons.Outlined.OutlinedLocalMovies,
+                icon = Icons.Filled.LocalMovies,
                 selected = currentMode == AppMode.VOD,
                 onClick = { onSelectMode(AppMode.VOD) },
                 modifier = Modifier.weight(1f)
@@ -310,8 +304,7 @@ private fun NativeBottomNavBar(
  * 底部原生导航栏单项按钮。
  *
  * @param label 短标签文字
- * @param selectedIcon 选中态实心图标
- * @param unselectedIcon 未选中态线性图标
+ * @param icon 图标矢量
  * @param selected 是否选中
  * @param onClick 点击回调
  * @param modifier 布局修饰符
@@ -319,8 +312,7 @@ private fun NativeBottomNavBar(
 @Composable
 private fun BottomTabButton(
     label: String,
-    selectedIcon: ImageVector,
-    unselectedIcon: ImageVector,
+    icon: ImageVector,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -341,7 +333,7 @@ private fun BottomTabButton(
         verticalArrangement = Arrangement.Center
     ) {
         Icon(
-            imageVector = if (selected) selectedIcon else unselectedIcon,
+            imageVector = icon,
             contentDescription = label,
             tint = tint,
             modifier = Modifier.size(22.dp)
