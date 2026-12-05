@@ -26,32 +26,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.mydramatv.android.data.*
-import com.mydramatv.android.ui.drama.DramaDetailScreen
 import com.mydramatv.android.ui.drama.DramaScreen
-import com.mydramatv.android.ui.player.VideoPlayerScreen
+import com.mydramatv.android.ui.drama.ShortDramaPlayerScreen
 import com.mydramatv.android.ui.settings.SettingsScreen
 import com.mydramatv.android.ui.theme.LocalAppColors
 import com.mydramatv.android.ui.theme.MyDramaTVTheme
 import com.mydramatv.android.ui.tv.LiveTvScreen
+import com.mydramatv.android.ui.tv.VodPlayerScreen
 import com.mydramatv.android.ui.tv.VodScreen
 
 /**
- * 封装一次正在进行的播放器会话参数。
- */
-private data class PlayerSession(
-    val historyKey: String,
-    val title: String,
-    val episodes: List<PlayableEpisode>,
-    val startIndex: Int,
-    val isVerticalContent: Boolean = true,
-    val subtitleMeta: String = "",
-    val description: String = "",
-    val resolver: suspend (PlayableEpisode) -> Pair<String, String>
-)
-
-/**
- * 应用根界面容器：提供系统状态栏深浅自动同步、侧滑返回手势栈拦截、
- * 底部 Tab 状态保活（切页不重复请求流量）以及轻量观看续播记忆。
+ * 应用根界面容器：
+ * - 短剧卡片直达抖音/红果风竖滑刷剧页（ShortDramaPlayerScreen）；
+ * - 影视卡片直达 B站风顶部 16:9 宽屏+多线路选集一站式播放页（VodPlayerScreen）；
+ * - 全局同步状态栏深浅图标、拦截侧滑返回手势，并保持三个主 Tab 列表状态不重复耗流量。
  *
  * @param baseUrl 本地 Go 核心 HTTP 服务基础地址
  */
@@ -69,38 +57,34 @@ fun AppRoot(baseUrl: String) {
     var liveFullscreen by remember { mutableStateOf(false) }
 
     var showSettings by remember { mutableStateOf(false) }
-    var selectedDrama by remember { mutableStateOf<DramaSeries?>(null) }
-    var playerSession by remember { mutableStateOf<PlayerSession?>(null) }
+    var activeDrama by remember { mutableStateOf<DramaSeries?>(null) }
+    var activeVod by remember { mutableStateOf<Pair<VodItem, String>?>(null) }
 
     // 三个主 Tab 轻量保活状态：切换底部导航时保留列表与滚动位置，不重复发网请求
     val dramaState = remember { DramaTabState() }
     val liveState = remember { LiveTabState() }
     val vodState = remember { VodTabState() }
 
-    // 同步系统状态栏与底部手势条的深浅图标色，避免浅色白顶栏上时间电量看不清
-    val isDarkBar = darkTheme || playerSession != null || liveFullscreen
+    // 精准同步状态栏与底部手势条的图标深浅色
+    val darkStatusBar = darkTheme || activeDrama != null || activeVod != null || liveFullscreen
+    val darkNavBar = darkTheme || activeDrama != null || liveFullscreen
     SideEffect {
         val window = (context as? Activity)?.window
         if (window != null) {
             val controller = WindowCompat.getInsetsController(window, view)
-            controller.isAppearanceLightStatusBars = !isDarkBar
-            controller.isAppearanceLightNavigationBars = !isDarkBar
+            controller.isAppearanceLightStatusBars = !darkStatusBar
+            controller.isAppearanceLightNavigationBars = !darkNavBar
         }
     }
 
-    // 离开直播页时复位全屏标记
     LaunchedEffect(currentMode) {
         if (currentMode != AppMode.LIVE_TV) {
             liveFullscreen = false
         }
     }
 
-    // 系统侧滑返回键分级拦截：逐层退回而非直接退出 App
-    BackHandler(enabled = showSettings && playerSession == null) {
+    BackHandler(enabled = showSettings && activeDrama == null && activeVod == null) {
         showSettings = false
-    }
-    BackHandler(enabled = selectedDrama != null && !showSettings && playerSession == null) {
-        selectedDrama = null
     }
 
     MyDramaTVTheme(darkTheme = darkTheme, mode = currentMode) {
@@ -109,26 +93,25 @@ fun AppRoot(baseUrl: String) {
             color = MaterialTheme.colorScheme.background
         ) {
             when {
-                // 全屏视频播放层（优先级最高）
-                playerSession != null -> {
-                    val session = playerSession!!
-                    VideoPlayerScreen(
-                        title = session.title,
-                        episodes = session.episodes,
-                        initialIndex = session.startIndex,
-                        isVerticalContent = session.isVerticalContent,
-                        subtitleMeta = session.subtitleMeta,
-                        description = session.description,
-                        resolveUrl = session.resolver,
-                        onEpisodeChanged = { idx, epTitle ->
-                            prefs.saveWatchProgress(
-                                key = session.historyKey,
-                                title = session.title,
-                                episodeIndex = idx,
-                                episodeTitle = epTitle
-                            )
-                        },
-                        onBack = { playerSession = null }
+                // 抖音/红果风竖滑刷短剧页（点击海报直达，自动续播、上下滑切集、播完自动下一集）
+                activeDrama != null -> {
+                    ShortDramaPlayerScreen(
+                        api = api,
+                        prefs = prefs,
+                        initialSeries = activeDrama!!,
+                        onBack = { activeDrama = null }
+                    )
+                }
+
+                // B站风全手势一站式影视播放详情页（点击海报直达，顶窗 16:9 + 下半屏多线路与选集）
+                activeVod != null -> {
+                    val (vodItem, siteKey) = activeVod!!
+                    VodPlayerScreen(
+                        api = api,
+                        prefs = prefs,
+                        initialVod = vodItem,
+                        fallbackSiteKey = siteKey,
+                        onBack = { activeVod = null }
                     )
                 }
 
@@ -156,26 +139,6 @@ fun AppRoot(baseUrl: String) {
                     )
                 }
 
-                // 红果短剧详情选集页
-                selectedDrama != null -> {
-                    val series = selectedDrama!!
-                    DramaDetailScreen(
-                        api = api,
-                        prefs = prefs,
-                        initialSeries = series,
-                        onBack = { selectedDrama = null },
-                        onPlay = { title, episodes, startIdx ->
-                            playerSession = PlayerSession(
-                                historyKey = "hg:${series.id}",
-                                title = title,
-                                episodes = episodes,
-                                startIndex = startIdx,
-                                resolver = { ep -> api.hgResolvePlay(ep.id).playUrl to "" }
-                            )
-                        }
-                    )
-                }
-
                 // 主页面（各 Tab 自带紧凑单行顶栏 + 内容区 + 贴底满宽原生底栏）
                 else -> {
                     Column(modifier = Modifier.fillMaxSize()) {
@@ -195,7 +158,7 @@ fun AppRoot(baseUrl: String) {
                                             prefs.setDarkTheme(darkTheme)
                                         },
                                         onOpenSettings = { showSettings = true },
-                                        onSelectSeries = { selectedDrama = it }
+                                        onSelectSeries = { activeDrama = it }
                                     )
                                 }
 
@@ -221,7 +184,6 @@ fun AppRoot(baseUrl: String) {
                                 AppMode.VOD -> {
                                     VodScreen(
                                         api = api,
-                                        prefs = prefs,
                                         state = vodState,
                                         darkTheme = darkTheme,
                                         onToggleTheme = {
@@ -229,17 +191,8 @@ fun AppRoot(baseUrl: String) {
                                             prefs.setDarkTheme(darkTheme)
                                         },
                                         onOpenSettings = { showSettings = true },
-                                        onPlay = { siteKey, vodId, flag, title, meta, desc, episodes, startIdx ->
-                                            playerSession = PlayerSession(
-                                                historyKey = "vod:${siteKey}:${vodId}",
-                                                title = title,
-                                                episodes = episodes,
-                                                startIndex = startIdx,
-                                                isVerticalContent = false,
-                                                subtitleMeta = meta,
-                                                description = desc,
-                                                resolver = { ep -> api.tvResolvePlay(siteKey, flag, ep.rawUrl) }
-                                            )
+                                        onSelectVod = { vod, siteKey ->
+                                            activeVod = vod to siteKey
                                         }
                                     )
                                 }

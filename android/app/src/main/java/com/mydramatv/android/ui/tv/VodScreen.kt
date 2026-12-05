@@ -13,7 +13,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -22,7 +21,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.mydramatv.android.data.*
+import com.mydramatv.android.data.ApiClient
+import com.mydramatv.android.data.VodItem
 import com.mydramatv.android.ui.VodTabState
 import com.mydramatv.android.ui.components.ElegantPillChip
 import com.mydramatv.android.ui.components.HomeSearchTopBar
@@ -31,36 +31,24 @@ import com.mydramatv.android.ui.theme.LocalAppColors
 import kotlinx.coroutines.launch
 
 /**
- * 影视点播页面：B站式单行融合搜索顶栏 + 站点下划线 Tab + 轻量分类小标签 + 3 列白底实体海报卡，
- * 支持切换底部 Tab 零延迟保活与详情抽屉续播高亮。
+ * 影视点播片库页：B站式单行融合搜索顶栏 + 站点下划线 Tab + 轻量分类小标签 + 3 列白底实体海报卡。
+ * 点击任意影视海报直接进入一站式 B站风影视播放详情页（无多余中间弹窗抽屉），并支持切 Tab 零延迟保活。
  *
  * @param api 本地 Go 核心 API 客户端
- * @param prefs 本地偏好管理器（读取本机续播记录）
  * @param state 跨 Tab 保活的影视页面状态容器
  * @param darkTheme 当前是否为深色模式
  * @param onToggleTheme 切换日夜模式回调
  * @param onOpenSettings 打开设置页回调
- * @param onPlay 点击任意影片分集后的播放回调
+ * @param onSelectVod 点击任意影片海报回调，携带影片对象与当前激活站点 Key
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VodScreen(
     api: ApiClient,
-    prefs: LocalPrefs,
     state: VodTabState,
     darkTheme: Boolean,
     onToggleTheme: () -> Unit,
     onOpenSettings: () -> Unit,
-    onPlay: (
-        siteKey: String,
-        vodId: String,
-        flag: String,
-        title: String,
-        meta: String,
-        desc: String,
-        episodes: List<PlayableEpisode>,
-        startIndex: Int
-    ) -> Unit
+    onSelectVod: (vod: VodItem, activeSiteKey: String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val ext = LocalAppColors.current
@@ -68,12 +56,7 @@ fun VodScreen(
     var loading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
 
-    var detailTarget by remember { mutableStateOf<VodItem?>(null) }
-    var vodDetail by remember { mutableStateOf<VodDetail?>(null) }
-    var detailLoading by remember { mutableStateOf(false) }
-    var activeRouteIdx by remember { mutableIntStateOf(0) }
-
-    // 仅当尚未获取站点时拉取一次站点列表
+    // 首次进入拉取可用影视站点列表
     LaunchedEffect(Unit) {
         if (state.sites.isEmpty()) {
             loading = true
@@ -89,7 +72,7 @@ fun VodScreen(
         }
     }
 
-    // 仅在站点变化且未缓存当前站点首页时拉取，切回 Tab 零流量秒开
+    // 仅在站点变化且未缓存当前站点首页时拉取，切回 Tab 秒开不浪费流量
     LaunchedEffect(state.activeSiteKey, state.isSearching) {
         if (state.activeSiteKey.isEmpty() || state.isSearching) return@LaunchedEffect
         val homeKey = "${state.activeSiteKey}|home"
@@ -148,25 +131,6 @@ fun VodScreen(
                 .onSuccess { state.items = it }
                 .onFailure { errorMsg = it.message ?: "搜片失败" }
             loading = false
-        }
-    }
-
-    /**
-     * 打开影片详情与多线路选集底部抽屉。
-     *
-     * @param item 被点击的影片条目
-     */
-    fun openDetail(item: VodItem) {
-        detailTarget = item
-        vodDetail = null
-        activeRouteIdx = 0
-        detailLoading = true
-        scope.launch {
-            val siteKey = item.siteKey.ifEmpty { state.activeSiteKey }
-            runCatching { api.tvDetail(siteKey, item.id) }
-                .onSuccess { vodDetail = it }
-                .onFailure { errorMsg = it.message ?: "加载影片详情失败" }
-            detailLoading = false
         }
     }
 
@@ -277,195 +241,12 @@ fun VodScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     itemsIndexed(state.items, key = { idx, v -> "${idx}_${v.siteKey}_${v.id}" }) { _, vod ->
-                        VodPosterCard(vod = vod, onClick = { openDetail(vod) })
-                    }
-                }
-            }
-        }
-    }
-
-    // 影片详情与多线路选集抽屉（含本机续播高亮）
-    if (detailTarget != null) {
-        ModalBottomSheet(
-            onDismissRequest = { detailTarget = null },
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            val detail = vodDetail
-            val displayVod = detail?.vod ?: detailTarget!!
-            val targetSiteKey = displayVod.siteKey.ifEmpty { state.activeSiteKey }
-            val watchRecord = remember(targetSiteKey, displayVod.id) {
-                prefs.getWatchProgress("vod:${targetSiteKey}:${displayVod.id}")
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .width(72.dp)
-                            .aspectRatio(0.75f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(ext.inputBg)
-                    ) {
-                        if (displayVod.coverUrl.isNotEmpty()) {
-                            AsyncImage(
-                                model = displayVod.coverUrl,
-                                contentDescription = displayVod.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = displayVod.title,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                        VodPosterCard(
+                            vod = vod,
+                            onClick = { onSelectVod(vod, state.activeSiteKey) }
                         )
-                        Spacer(Modifier.height(4.dp))
-                        val meta = listOfNotNull(
-                            displayVod.year.takeIf { it.isNotEmpty() },
-                            displayVod.area.takeIf { it.isNotEmpty() },
-                            displayVod.remarks.takeIf { it.isNotEmpty() }
-                        ).joinToString(" · ")
-                        if (meta.isNotEmpty()) {
-                            Text(
-                                text = meta,
-                                fontSize = 12.sp,
-                                color = ext.accent
-                            )
-                        }
-                        if (displayVod.content.isNotEmpty()) {
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = displayVod.content,
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
                     }
                 }
-
-                Spacer(Modifier.height(14.dp))
-
-                if (detailLoading) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(140.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(strokeWidth = 2.5.dp, color = ext.accent)
-                    }
-                } else if (detail != null && detail.routes.isNotEmpty()) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(detail.routes.indices.toList()) { idx ->
-                            ElegantPillChip(
-                                text = detail.routes[idx].flag,
-                                selected = idx == activeRouteIdx,
-                                onClick = { activeRouteIdx = idx }
-                            )
-                        }
-                    }
-
-                    val route = detail.routes.getOrNull(activeRouteIdx)
-                    val eps = route?.episodes.orEmpty()
-                    val playable = eps.map { ep ->
-                        PlayableEpisode(id = ep.url, title = ep.name, rawUrl = ep.url)
-                    }
-                    val resumeIdx = watchRecord?.episodeIndex?.takeIf { it in playable.indices }
-
-                    val vodMeta = listOfNotNull(
-                        displayVod.year.takeIf { it.isNotEmpty() },
-                        displayVod.area.takeIf { it.isNotEmpty() },
-                        displayVod.remarks.takeIf { it.isNotEmpty() }
-                    ).joinToString(" · ")
-
-                    if (resumeIdx != null) {
-                        Spacer(Modifier.height(10.dp))
-                        Button(
-                            onClick = {
-                                val flag = route?.flag.orEmpty()
-                                detailTarget = null
-                                onPlay(
-                                    targetSiteKey,
-                                    displayVod.id,
-                                    flag,
-                                    detail.vod.title,
-                                    vodMeta,
-                                    displayVod.content,
-                                    playable,
-                                    resumeIdx
-                                )
-                            },
-                            shape = RoundedCornerShape(18.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = ext.accent),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                            modifier = Modifier.height(34.dp)
-                        ) {
-                            val epLabel = playable[resumeIdx].title.ifEmpty { "第${resumeIdx + 1}集" }
-                            Text("继续看 · $epLabel", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(4),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.heightIn(max = 280.dp)
-                    ) {
-                        itemsIndexed(playable) { idx, ep ->
-                            val isLast = resumeIdx == idx
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isLast) ext.softAccentBg else ext.inputBg)
-                                    .clickable {
-                                        val flag = route?.flag.orEmpty()
-                                        detailTarget = null
-                                        onPlay(
-                                            targetSiteKey,
-                                            displayVod.id,
-                                            flag,
-                                            detail.vod.title,
-                                            vodMeta,
-                                            displayVod.content,
-                                            playable,
-                                            idx
-                                        )
-                                    }
-                                    .padding(vertical = 10.dp, horizontal = 4.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = ep.title.ifEmpty { "第${idx + 1}集" },
-                                    fontSize = 12.sp,
-                                    fontWeight = if (isLast) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isLast) ext.accent else MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    Text(
-                        text = "该站点暂未返回可播放线路，请切换其他站点。",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Spacer(Modifier.height(24.dp))
             }
         }
     }
