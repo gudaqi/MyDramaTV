@@ -538,7 +538,7 @@ fun VodPlayerScreen(
             )
 
             // 长按 2.0x 提示胶囊
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = isLongPressFast,
                 enter = fadeIn(),
                 exit = fadeOut(),
@@ -560,7 +560,7 @@ fun VodPlayerScreen(
             }
 
             // 手势调节居中浮层（进度 / 亮度 / 音量）
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = dragMode != PlayerDragMode.NONE && gestureHudText.isNotEmpty(),
                 enter = fadeIn(),
                 exit = fadeOut(),
@@ -604,7 +604,7 @@ fun VodPlayerScreen(
             }
 
             // 清爽自定义顶/底控制栏（单击显隐，3.5 秒自动隐藏）
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = showControls && dragMode == PlayerDragMode.NONE,
                 enter = fadeIn(),
                 exit = fadeOut(),
@@ -799,7 +799,7 @@ fun VodPlayerScreen(
             }
 
             // 横屏全屏态下的右侧半透明「选集/换线路」抽屉
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = isLandscape && showFullDrawer,
                 enter = fadeIn(),
                 exit = fadeOut(),
