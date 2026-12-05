@@ -320,35 +320,33 @@ private fun ShortDramaPagerBody(
         }
     }
 
-    /**
-     * 解析并起播指定集数索引。
-     *
-     * @param pageIdx 分集索引
-     */
-    suspend fun loadAndPlayEpisode(pageIdx: Int) {
-        val ep = episodes.getOrNull(pageIdx) ?: return
-        val epLabel = ep.title.ifEmpty { "第${if (ep.index > 0) ep.index else pageIdx + 1}集" }
-        prefs.saveWatchProgress("hg:${detail.id}", detail.title, pageIdx, epLabel)
+    // 解析并起播指定集数索引的挂起 Lambda（Kotlin 不允许局部 suspend fun，改用挂起函数值）
+    val loadAndPlayEpisode: suspend (Int) -> Unit = { pageIdx ->
+        val ep = episodes.getOrNull(pageIdx)
+        if (ep != null) {
+            val epLabel = ep.title.ifEmpty { "第${if (ep.index > 0) ep.index else pageIdx + 1}集" }
+            prefs.saveWatchProgress("hg:${detail.id}", detail.title, pageIdx, epLabel)
 
-        videoLoading = true
-        playError = ""
-        isPaused = false
-        currentPosMs = 0L
-        durationMs = ep.durationMs.coerceAtLeast(0L)
-        exoPlayer.stop()
+            videoLoading = true
+            playError = ""
+            isPaused = false
+            currentPosMs = 0L
+            durationMs = ep.durationMs.coerceAtLeast(0L)
+            exoPlayer.stop()
 
-        runCatching {
-            val url = prefetchedUrls[pageIdx] ?: api.hgResolvePlay(ep.id).playUrl.also {
-                if (it.isNotEmpty()) prefetchedUrls[pageIdx] = it
+            runCatching {
+                val url = prefetchedUrls[pageIdx] ?: api.hgResolvePlay(ep.id).playUrl.also {
+                    if (it.isNotEmpty()) prefetchedUrls[pageIdx] = it
+                }
+                if (url.isEmpty()) throw IllegalStateException("未解析到视频地址")
+                exoPlayer.setMediaItem(MediaItem.fromUri(url))
+                exoPlayer.playbackParameters = PlaybackParameters(normalSpeed)
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = true
+            }.onFailure { err ->
+                videoLoading = false
+                playError = err.message ?: "解析播放地址失败"
             }
-            if (url.isEmpty()) throw IllegalStateException("未解析到视频地址")
-            exoPlayer.setMediaItem(MediaItem.fromUri(url))
-            exoPlayer.playbackParameters = PlaybackParameters(normalSpeed)
-            exoPlayer.prepare()
-            exoPlayer.playWhenReady = true
-        }.onFailure { err ->
-            videoLoading = false
-            playError = err.message ?: "解析播放地址失败"
         }
     }
 

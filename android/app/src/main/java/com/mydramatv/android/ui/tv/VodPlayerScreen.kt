@@ -299,38 +299,38 @@ fun VodPlayerScreen(
         }
     }
 
-    /**
-     * 解析并播放当前选中线路与分集，同时写入本机续播记录。
-     */
-    suspend fun playCurrentEpisode() {
-        val rt = routes.getOrNull(activeRouteIdx) ?: return
-        val ep = rt.episodes.getOrNull(currentEpIdx) ?: return
-        val epTitle = ep.name.ifEmpty { "第${currentEpIdx + 1}集" }
-        prefs.saveWatchProgress(historyKey, displayVod.title, currentEpIdx, epTitle)
+    // 解析并播放当前选中线路与分集的挂起 Lambda（Kotlin 不允许局部 suspend fun）
+    val playCurrentEpisode: suspend () -> Unit = {
+        val rt = routes.getOrNull(activeRouteIdx)
+        val ep = rt?.episodes?.getOrNull(currentEpIdx)
+        if (rt != null && ep != null) {
+            val epTitle = ep.name.ifEmpty { "第${currentEpIdx + 1}集" }
+            prefs.saveWatchProgress(historyKey, displayVod.title, currentEpIdx, epTitle)
 
-        videoLoading = true
-        playError = ""
-        fallbackUrl = ""
-        usedFallback = false
-        currentPosMs = 0L
-        durationMs = 0L
-        exoPlayer.stop()
+            videoLoading = true
+            playError = ""
+            fallbackUrl = ""
+            usedFallback = false
+            currentPosMs = 0L
+            durationMs = 0L
+            exoPlayer.stop()
 
-        val cacheKey = "${rt.flag}|${ep.url}"
-        runCatching {
-            val (primaryUrl, rawFallback) = prefetchedUrls[cacheKey]
-                ?: api.tvResolvePlay(siteKey, rt.flag, ep.url).also {
-                    if (it.first.isNotEmpty()) prefetchedUrls[cacheKey] = it
-                }
-            if (primaryUrl.isEmpty()) throw IllegalStateException("未解析到有效视频流")
-            fallbackUrl = if (rawFallback != primaryUrl) rawFallback else ""
-            exoPlayer.setMediaItem(MediaItem.fromUri(primaryUrl))
-            exoPlayer.playbackParameters = PlaybackParameters(normalSpeed)
-            exoPlayer.prepare()
-            exoPlayer.playWhenReady = true
-        }.onFailure { err ->
-            videoLoading = false
-            playError = err.message ?: "解析播放地址失败，可切换其他线路"
+            val cacheKey = "${rt.flag}|${ep.url}"
+            runCatching {
+                val (primaryUrl, rawFallback) = prefetchedUrls[cacheKey]
+                    ?: api.tvResolvePlay(siteKey, rt.flag, ep.url).also {
+                        if (it.first.isNotEmpty()) prefetchedUrls[cacheKey] = it
+                    }
+                if (primaryUrl.isEmpty()) throw IllegalStateException("未解析到有效视频流")
+                fallbackUrl = if (rawFallback != primaryUrl) rawFallback else ""
+                exoPlayer.setMediaItem(MediaItem.fromUri(primaryUrl))
+                exoPlayer.playbackParameters = PlaybackParameters(normalSpeed)
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = true
+            }.onFailure { err ->
+                videoLoading = false
+                playError = err.message ?: "解析播放地址失败，可切换其他线路"
+            }
         }
     }
 
