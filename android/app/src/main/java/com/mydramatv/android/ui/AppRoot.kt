@@ -101,7 +101,12 @@ fun AppRoot(baseUrl: String) {
         }
     }
 
-    MyDramaTVTheme(darkTheme = darkTheme, mode = currentMode) {
+    val darkSystemBars = darkTheme || activeDrama != null || liveFullscreen
+    MyDramaTVTheme(
+        darkTheme = darkTheme,
+        mode = currentMode,
+        darkSystemBars = darkSystemBars
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()

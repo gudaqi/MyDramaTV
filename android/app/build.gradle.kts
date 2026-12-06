@@ -8,25 +8,46 @@ android {
     namespace = "com.mydramatv.android"
     compileSdk = 35
 
+    val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+    val fixedStore = file("qingying-debug.p12")
+
     defaultConfig {
         applicationId = "com.mydramatv.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = ciRunNumber ?: 2
+        versionName = if (ciRunNumber != null) "1.0.$ciRunNumber" else "1.0.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
     }
 
+    signingConfigs {
+        getByName("debug") {
+            if (fixedStore.exists()) {
+                storeFile = fixedStore
+                storeType = "PKCS12"
+                storePassword = "qingying2026"
+                keyAlias = "qingying"
+                keyPassword = "qingying2026"
+            }
+        }
+    }
+
     buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (fixedStore.exists()) {
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
     }
 

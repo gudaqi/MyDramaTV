@@ -77,6 +77,7 @@ jobs:
       - name: 编译 Android APK
         working-directory: android
         run: |
+          keytool -list -keystore app/qingying-debug.p12 -storetype PKCS12 -storepass qingying2026
           gradle assembleDebug --no-daemon --console=plain
           cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/QingYing-android.apk
 
