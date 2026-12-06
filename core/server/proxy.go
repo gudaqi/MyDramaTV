@@ -24,16 +24,16 @@ import (
 var m3u8URIAttr = regexp.MustCompile(`URI="([^"]+)"`)
 
 const (
-	// maxProxyRoutes 限制本地回环代理同时保留的最大路由数，防止长时间刷剧累积内存。
-	maxProxyRoutes = 4
+	// maxProxyRoutes 严格限制本地回环代理保留的最大路由数（仅保留当前与上一条），控制低内存占用。
+	maxProxyRoutes = 2
 	// proxyRouteTTL 单个代理路由的最长空闲保留时长。
 	proxyRouteTTL = 15 * time.Minute
 	// prefetchAhead 仅超前预取当前播放分片之后的 2 个分片（约 10~15 秒，不浪费流量、彻底防卡顿）。
 	prefetchAhead = 2
-	// maxSegCacheEntries 单个播放路由内存分片缓存最大条数上限。
-	maxSegCacheEntries = 3
-	// maxCachedSegBytes 单个分片允许缓存在内存中的最大字节数（10 MB），超大直链直接透传不缓存。
-	maxCachedSegBytes = 10 << 20
+	// maxSegCacheEntries 单个播放路由内存分片缓存最大条数上限，严格锁死内存水位。
+	maxSegCacheEntries = 2
+	// maxCachedSegBytes 单个分片允许缓存在内存中的最大字节数（6 MB），超大直链直接透传不缓存。
+	maxCachedSegBytes = 6 << 20
 )
 
 // cachedSegment 保存单个 HLS 预取分片的异步加载状态与明文载荷。
@@ -53,6 +53,7 @@ type mediaRoute struct {
 	client    *http.Client
 	plan      *media.CENCPlan
 	filterAds bool
+	isLive    bool
 	createdAt time.Time
 
 	segMu    sync.Mutex
@@ -343,6 +344,34 @@ func (p *MediaProxy) RegisterStream(client *http.Client, sourceURL string, heade
 	return "/proxy/stream/" + id + "/index" + ext
 }
 
+// RegisterLiveStream 注册一条电视直播流零缓存直通代理路由，支持容错 TLS、自定义请求头与低延迟边下边刷，
+// 不做分片内存预取也不执行点播广告过滤，保证极低内存开销与稳定续流。
+// 参数：
+//   - client: 上游拉流使用的 HTTP 客户端
+//   - sourceURL: 直播流或直播 m3u8 地址
+//   - headers: 直播源附带的请求头（如 #EXTVLCOPT 中的 User-Agent / Referer）
+//
+// 返回值：
+//   - string: 相对路径格式的本地直播代理路径
+func (p *MediaProxy) RegisterLiveStream(client *http.Client, sourceURL string, headers map[string]string) string {
+	id := randomRouteID()
+	ext := detectStreamExt(sourceURL, "")
+	p.mu.Lock()
+	p.clearAllSegmentCachesLocked()
+	p.pruneLocked()
+	p.routes[id] = &mediaRoute{
+		id:        id,
+		sourceURL: sourceURL,
+		headers:   headers,
+		client:    client,
+		filterAds: false,
+		isLive:    true,
+		createdAt: time.Now(),
+	}
+	p.mu.Unlock()
+	return "/proxy/stream/" + id + "/live" + ext
+}
+
 // HandleCENC 处理播放器发起的本地 CENC 解密流 HTTP 请求。
 // 参数：
 //   - w: HTTP 响应写入器
@@ -391,9 +420,9 @@ func (p *MediaProxy) HandleStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 命中 HLS 2-分片预取缓存时毫秒级直出（仅针对完整 GET 且无 Range 请求）
+	// 命中 HLS 2-分片预取缓存时毫秒级直出（仅针对非直播点播的完整 GET 且无 Range 请求）
 	rngHeader := r.Header.Get("Range")
-	if r.Method == http.MethodGet && rngHeader == "" {
+	if !rt.isLive && r.Method == http.MethodGet && rngHeader == "" {
 		cached, curIdx, hit := rt.takeCachedSegment(target)
 		if curIdx >= 0 {
 			rt.triggerPrefetch(curIdx)
@@ -432,6 +461,9 @@ func (p *MediaProxy) HandleStream(w http.ResponseWriter, r *http.Request) {
 	if upReq.Header.Get("User-Agent") == "" {
 		upReq.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
 	}
+	if rt.isLive {
+		upReq.Header.Set("X-Live-Stream", "1")
+	}
 	if rngHeader != "" {
 		upReq.Header.Set("Range", rngHeader)
 	}
@@ -460,12 +492,12 @@ func (p *MediaProxy) HandleStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		text := string(rawBytes)
-		if rt.filterAds {
+		if !rt.isLive && rt.filterAds {
 			text, _ = media.FilterM3U8Ads(text)
 		}
 		proxyPrefix := "/proxy/stream/" + id
 		rewritten, segURLs := rewriteM3U8URLs(text, resp.Request.URL, proxyPrefix)
-		if len(segURLs) > 0 {
+		if !rt.isLive && len(segURLs) > 0 {
 			rt.setPlaylistSegments(segURLs)
 		}
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
@@ -499,7 +531,34 @@ func (p *MediaProxy) HandleStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
+	if rt.isLive || resp.ContentLength < 0 {
+		copyStreamingWithFlush(w, br)
+		return
+	}
 	_, _ = io.Copy(w, br)
+}
+
+// copyStreamingWithFlush 以 16KB 小块边读边刷新写入 HTTP 响应，防止连续直播流在本地缓冲区堆积造成卡顿延迟。
+// 参数：
+//   - w: HTTP 响应写入器
+//   - src: 上游流读取器
+func copyStreamingWithFlush(w http.ResponseWriter, src io.Reader) {
+	buf := make([]byte, 16<<10)
+	flusher, canFlush := w.(http.Flusher)
+	for {
+		n, err := src.Read(buf)
+		if n > 0 {
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return
+			}
+			if canFlush {
+				flusher.Flush()
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
 }
 
 // detectFakeImageHeaderOffset 检测分片头部是否包含采集站伪造的 PNG/GIF 图片前缀，

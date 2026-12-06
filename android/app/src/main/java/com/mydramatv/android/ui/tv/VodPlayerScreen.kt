@@ -66,6 +66,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.mydramatv.android.data.*
 import com.mydramatv.android.ui.components.ElegantPillChip
+import com.mydramatv.android.ui.components.ObserveLifecyclePause
 import com.mydramatv.android.ui.components.ThinDraggableSeekBar
 import com.mydramatv.android.ui.components.buildPlaybackExoPlayer
 import com.mydramatv.android.ui.components.formatDurationMs
@@ -210,13 +211,18 @@ fun VodPlayerScreen(
     val exoPlayer = remember(context) {
         buildPlaybackExoPlayer(
             context = context,
-            minBufferMs = 15_000,
-            maxBufferMs = 35_000,
-            startBufferMs = 600,
-            rebufferMs = 1_000,
-            seekClosestSync = true
+            minBufferMs = 10_000,
+            maxBufferMs = 20_000,
+            startBufferMs = 450,
+            rebufferMs = 900,
+            seekClosestSync = true,
+            targetBufferBytes = 12 * 1024 * 1024,
+            backBufferMs = 2_000,
+            minRetryCount = 3
         )
     }
+
+    ObserveLifecyclePause(exoPlayer)
 
     val routes = vodDetail?.routes.orEmpty()
     val activeRoute = routes.getOrNull(activeRouteIdx)
@@ -415,7 +421,10 @@ fun VodPlayerScreen(
                 if (nearEnd) {
                     runCatching {
                         val res = api.tvResolvePlay(siteKey, rt.flag, nextEp.url)
-                        if (res.first.isNotEmpty()) prefetchedUrls[nextKey] = res
+                        if (res.first.isNotEmpty()) {
+                            if (prefetchedUrls.size >= 4) prefetchedUrls.clear()
+                            prefetchedUrls[nextKey] = res
+                        }
                     }
                     break
                 }

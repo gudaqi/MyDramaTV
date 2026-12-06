@@ -47,13 +47,13 @@ class MainActivity : ComponentActivity() {
         val loader = ImageLoader.Builder(applicationContext)
             .memoryCache {
                 MemoryCache.Builder(applicationContext)
-                    .maxSizePercent(0.15)
+                    .maxSizePercent(0.12)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("poster_cache"))
-                    .maxSizeBytes(60L * 1024L * 1024L)
+                    .maxSizeBytes(45L * 1024L * 1024L)
                     .build()
             }
             .crossfade(true)

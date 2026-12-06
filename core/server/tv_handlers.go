@@ -574,3 +574,30 @@ func (s *Server) handleTVPlay(w http.ResponseWriter, r *http.Request) {
 		"rawUrl":  playURL,
 	})
 }
+
+// handleTVLivePlay 为单条电视直播流注册零缓存本地容错代理路由，注入 #EXTVLCOPT 自定义请求头并支持自签/过期证书。
+// 参数：
+//   - w: HTTP 响应写入器
+//   - r: HTTP 请求对象（查询参数 url、ua、referer、origin）
+func (s *Server) handleTVLivePlay(w http.ResponseWriter, r *http.Request) {
+	rawURL := strings.TrimSpace(r.URL.Query().Get("url"))
+	if rawURL == "" {
+		writeError(w, http.StatusBadRequest, errors.New("直播地址不能为空"))
+		return
+	}
+	headers := make(map[string]string)
+	if ua := strings.TrimSpace(r.URL.Query().Get("ua")); ua != "" {
+		headers["User-Agent"] = ua
+	}
+	if ref := strings.TrimSpace(r.URL.Query().Get("referer")); ref != "" {
+		headers["Referer"] = ref
+	}
+	if ori := strings.TrimSpace(r.URL.Query().Get("origin")); ori != "" {
+		headers["Origin"] = ori
+	}
+	proxyPath := s.proxy.RegisterLiveStream(s.tv.MediaClient(), rawURL, headers)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"playUrl": s.baseURL() + proxyPath,
+		"rawUrl":  rawURL,
+	})
+}

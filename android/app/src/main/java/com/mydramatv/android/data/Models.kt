@@ -65,7 +65,8 @@ data class LiveChannel(
     val name: String = "",
     val group: String = "",
     val logo: String = "",
-    val urls: List<String> = emptyList()
+    val urls: List<String> = emptyList(),
+    val headers: Map<String, String> = emptyMap()
 )
 
 /**

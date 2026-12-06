@@ -224,10 +224,16 @@ func (m *mediaRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	if req == nil || req.URL == nil {
 		return m.c.directTr.RoundTrip(req)
 	}
-	if req.Header.Get("User-Agent") == "" {
-		// CDNs such as vip.dytt-cinema.com answer 403 to Go's default UA.
+	isLive := req.Header.Get("X-Live-Stream") == "1"
+	if isLive || req.Header.Get("User-Agent") == "" {
 		req = req.Clone(req.Context())
-		req.Header.Set("User-Agent", m.c.ua)
+		if isLive {
+			req.Header.Del("X-Live-Stream")
+		}
+		if req.Header.Get("User-Agent") == "" {
+			// CDNs such as vip.dytt-cinema.com answer 403 to Go's default UA.
+			req.Header.Set("User-Agent", m.c.ua)
+		}
 	}
 	if isLoopbackHost(req.URL.Hostname()) {
 		// Streams proxied by the T3 engine keep it from idling out.
@@ -271,7 +277,7 @@ func (m *mediaRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	canFallback := req.Method == http.MethodGet || req.Method == http.MethodHead
 	needFallback := err != nil || (resp != nil && resp.StatusCode >= 400)
 	if !canFallback || !needFallback || req.Context().Err() != nil {
-		if err == nil && resp != nil && req.Method == http.MethodGet &&
+		if !isLive && err == nil && resp != nil && req.Method == http.MethodGet &&
 			m.c.hasMediaProxy(req) &&
 			(resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent) &&
 			(resp.ContentLength < 0 || resp.ContentLength >= slowDirectMinBodyBytes) &&

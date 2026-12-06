@@ -15,6 +15,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
@@ -23,6 +26,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import okhttp3.ConnectionPool
 import okhttp3.Dns
 import okhttp3.OkHttpClient
@@ -41,13 +45,14 @@ private val Ipv4PreferredDns = object : Dns {
     }
 }
 
-// 全局复用媒体拉流 OkHttpClient 与连接池，减少 TLS 握手与线程创建开销
+// 全局复用轻量媒体拉流 OkHttpClient 与连接池：限制空闲连接与超时，避免长期占用手机内存或连接挂死
 private val SharedMediaOkHttpClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
         .dns(Ipv4PreferredDns)
-        .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(5, 60, TimeUnit.SECONDS))
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .retryOnConnectionFailure(true)
@@ -55,17 +60,21 @@ private val SharedMediaOkHttpClient: OkHttpClient by lazy {
 }
 
 /**
- * 构建统一调优的 Media3 ExoPlayer 实例：
- * - 复用 IPv4 优先 OkHttp 连接池，提升分片请求稳定性；
+ * 构建统一调优且严格限制内存占用的 Media3 ExoPlayer 实例：
+ * - 复用 IPv4 优先轻量 OkHttp 连接池，起播更快、减少线程与握手开销；
+ * - 设置明确的缓冲字节上限与回退清理策略（targetBufferBytes），杜绝高码率影片撑爆手机内存；
  * - 接管系统音频焦点并在拔出耳机/蓝牙断开时自动暂停；
- * - 对点播启用 CLOSEST_SYNC 关键帧吸附定位，彻底消除快进时的黑屏/GOP 解码卡顿。
+ * - 对点播启用 CLOSEST_SYNC 关键帧吸附定位，彻底消除快进卡顿。
  *
  * @param context Android 应用上下文
  * @param minBufferMs 最小保持缓冲毫秒数
  * @param maxBufferMs 最大允许超前缓冲毫秒数
  * @param startBufferMs 首次起播所需缓冲毫秒数
  * @param rebufferMs 卡顿/快进后恢复播放所需缓冲毫秒数
- * @param seekClosestSync 是否启用关键帧近似快进定位（点播推荐 true，直播传 false）
+ * @param seekClosestSync 是否启用关键帧近似快进定位（点播/短剧 true，直播 false）
+ * @param targetBufferBytes 允许在内存中缓冲的最大字节上限，防止高码率片源占用过多 RAM
+ * @param backBufferMs 已播片段保留回退毫秒数（短剧/直播设为 0 最省内存）
+ * @param minRetryCount 单个媒体分片失败时的自动重试次数
  * @return 初始化完毕的 ExoPlayer 实例
  */
 @OptIn(UnstableApi::class)
@@ -75,15 +84,23 @@ fun buildPlaybackExoPlayer(
     maxBufferMs: Int,
     startBufferMs: Int,
     rebufferMs: Int,
-    seekClosestSync: Boolean = true
+    seekClosestSync: Boolean = true,
+    targetBufferBytes: Int = 10 * 1024 * 1024,
+    backBufferMs: Int = 0,
+    minRetryCount: Int = 3
 ): ExoPlayer {
     val loadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(minBufferMs, maxBufferMs, startBufferMs, rebufferMs)
-        .setPrioritizeTimeOverSizeThresholds(true)
+        .setTargetBufferBytes(targetBufferBytes)
+        .setBackBuffer(backBufferMs, false)
+        .setPrioritizeTimeOverSizeThresholds(false)
         .build()
 
     val httpFactory = OkHttpDataSource.Factory(SharedMediaOkHttpClient)
         .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+
+    val mediaSourceFactory = DefaultMediaSourceFactory(httpFactory)
+        .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(minRetryCount))
 
     val audioAttributes = AudioAttributes.Builder()
         .setUsage(C.USAGE_MEDIA)
@@ -92,7 +109,7 @@ fun buildPlaybackExoPlayer(
 
     return ExoPlayer.Builder(context)
         .setLoadControl(loadControl)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+        .setMediaSourceFactory(mediaSourceFactory)
         .build()
         .apply {
             setAudioAttributes(audioAttributes, true)
@@ -102,6 +119,28 @@ fun buildPlaybackExoPlayer(
             }
             playWhenReady = true
         }
+}
+
+/**
+ * 监听页面宿主生命周期，在用户切回桌面或切换到其他 App（ON_STOP）时立即暂停播放器，
+ * 释放硬解资源并停止后台耗电/偷跑流量。
+ *
+ * @param exoPlayer 需要受控暂停的 ExoPlayer 实例
+ */
+@Composable
+fun ObserveLifecyclePause(exoPlayer: ExoPlayer) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && exoPlayer.isPlaying) {
+                exoPlayer.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 }
 
 /**

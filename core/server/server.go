@@ -164,6 +164,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 
 	// 电视直播 & 影视点播 API
 	mux.HandleFunc("/api/tv/live", s.handleTVLive)
+	mux.HandleFunc("/api/tv/live-play", s.handleTVLivePlay)
 	mux.HandleFunc("/api/tv/sites", s.handleTVSites)
 	mux.HandleFunc("/api/tv/load-config", s.handleTVLoadConfig)
 	mux.HandleFunc("/api/tv/home", s.handleTVHome)

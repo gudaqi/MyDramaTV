@@ -255,12 +255,24 @@ class ApiClient(private val baseUrl: String) {
                     val cObj = chArr.optJSONObject(j) ?: continue
                     val urls = jsonArrayToStrings(cObj.optJSONArray("urls"))
                     if (urls.isNotEmpty()) {
+                        val hdrObj = cObj.optJSONObject("headers")
+                        val headers = buildMap {
+                            if (hdrObj != null) {
+                                val keys = hdrObj.keys()
+                                while (keys.hasNext()) {
+                                    val k = keys.next()
+                                    val v = hdrObj.optString(k)
+                                    if (v.isNotEmpty()) put(k, v)
+                                }
+                            }
+                        }
                         channels.add(
                             LiveChannel(
                                 name = cObj.optString("name"),
                                 group = cObj.optString("group"),
                                 logo = cObj.optString("logo"),
-                                urls = urls
+                                urls = urls,
+                                headers = headers
                             )
                         )
                     }
@@ -271,6 +283,24 @@ class ApiClient(private val baseUrl: String) {
             }
         }
         return groups
+    }
+
+    /**
+     * 为电视直播流申请本地零缓存容错代理地址（注入 User-Agent/Referer 及容错 TLS）。
+     *
+     * @param rawUrl 原始直播流 URL
+     * @param headers 频道自带的可选请求头映射
+     * @return 本地 Go 代理播放地址
+     */
+    suspend fun tvResolveLivePlay(rawUrl: String, headers: Map<String, String> = emptyMap()): String {
+        val params = buildMap {
+            put("url", rawUrl)
+            headers["User-Agent"]?.takeIf { it.isNotEmpty() }?.let { put("ua", it) }
+            headers["Referer"]?.takeIf { it.isNotEmpty() }?.let { put("referer", it) }
+            headers["Origin"]?.takeIf { it.isNotEmpty() }?.let { put("origin", it) }
+        }
+        val json = getJson("/api/tv/live-play", params)
+        return json.optString("playUrl", rawUrl)
     }
 
     /**

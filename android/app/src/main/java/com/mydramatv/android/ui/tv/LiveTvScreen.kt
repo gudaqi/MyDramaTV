@@ -67,6 +67,7 @@ import com.mydramatv.android.data.LocalPrefs
 import com.mydramatv.android.ui.LiveTabState
 import com.mydramatv.android.ui.components.CapsuleSearchBar
 import com.mydramatv.android.ui.components.ElegantPillChip
+import com.mydramatv.android.ui.components.ObserveLifecyclePause
 import com.mydramatv.android.ui.components.SoftIconButton
 import com.mydramatv.android.ui.components.buildPlaybackExoPlayer
 import com.mydramatv.android.ui.theme.LocalAppColors
@@ -124,16 +125,53 @@ fun LiveTvScreen(
     var showOverlay by remember { mutableStateOf(true) }
     var showSourceSheet by remember { mutableStateOf(false) }
     var gestureHudText by remember { mutableStateOf("") }
+    var usedProxyForCurrentLine by remember { mutableStateOf(false) }
+    var behindWindowRetryCount by remember { mutableIntStateOf(0) }
+    var streamEndedRetryCount by remember { mutableIntStateOf(0) }
 
     val exoPlayer = remember {
         buildPlaybackExoPlayer(
             context = context,
-            minBufferMs = 3_000,
-            maxBufferMs = 8_000,
-            startBufferMs = 600,
-            rebufferMs = 1_200,
-            seekClosestSync = false
+            minBufferMs = 4_000,
+            maxBufferMs = 12_000,
+            startBufferMs = 700,
+            rebufferMs = 1_500,
+            seekClosestSync = false,
+            targetBufferBytes = 6 * 1024 * 1024,
+            backBufferMs = 0,
+            minRetryCount = 4
         )
+    }
+
+    ObserveLifecyclePause(exoPlayer)
+
+    val startChannelStream: (LiveChannel, Int, Boolean) -> Unit = { ch, idx, forceProxy ->
+        if (ch.urls.isNotEmpty()) {
+            val safeIdx = idx.coerceIn(0, ch.urls.lastIndex)
+            val rawUrl = ch.urls[safeIdx]
+            val useProxy = forceProxy || ch.headers.isNotEmpty()
+            activeChannel = ch
+            urlIdx = safeIdx
+            playerError = ""
+            showOverlay = true
+            usedProxyForCurrentLine = useProxy
+            if (useProxy) {
+                scope.launch {
+                    val resolved = runCatching {
+                        api.tvResolveLivePlay(rawUrl, ch.headers)
+                    }.getOrDefault(rawUrl)
+                    if (activeChannel?.name == ch.name && urlIdx == safeIdx) {
+                        exoPlayer.setMediaItem(MediaItem.fromUri(resolved))
+                        exoPlayer.prepare()
+                        exoPlayer.playWhenReady = true
+                    }
+                }
+            } else {
+                exoPlayer.setMediaItem(MediaItem.fromUri(rawUrl))
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = true
+            }
+        }
     }
 
     // 离开直播 Tab 立即断流释放，并恢复系统栏与屏幕亮度
@@ -145,19 +183,45 @@ fun LiveTvScreen(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY) {
+                    behindWindowRetryCount = 0
+                    streamEndedRetryCount = 0
+                } else if (playbackState == Player.STATE_ENDED) {
+                    val ch = activeChannel
+                    if (ch != null && streamEndedRetryCount < 1) {
+                        streamEndedRetryCount += 1
+                        startChannelStream(ch, urlIdx, true)
+                    } else if (ch != null && urlIdx + 1 < ch.urls.size) {
+                        behindWindowRetryCount = 0
+                        streamEndedRetryCount = 0
+                        startChannelStream(ch, urlIdx + 1, false)
+                    } else if (ch != null) {
+                        playerError = "直播流已断开，点击下方按钮重连"
+                    }
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 val ch = activeChannel
-                if (ch != null && urlIdx + 1 < ch.urls.size) {
-                    val next = urlIdx + 1
-                    urlIdx = next
-                    playerError = ""
-                    exoPlayer.setMediaItem(MediaItem.fromUri(ch.urls[next]))
-                    exoPlayer.prepare()
-                    exoPlayer.playWhenReady = true
-                } else {
-                    playerError = "频道信号暂不可用，请切换备用线路或其他频道"
+                when {
+                    error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && behindWindowRetryCount < 3 -> {
+                        behindWindowRetryCount += 1
+                        playerError = ""
+                        exoPlayer.seekToDefaultPosition()
+                        exoPlayer.prepare()
+                        exoPlayer.playWhenReady = true
+                    }
+                    ch != null && !usedProxyForCurrentLine -> {
+                        startChannelStream(ch, urlIdx, true)
+                    }
+                    ch != null && urlIdx + 1 < ch.urls.size -> {
+                        behindWindowRetryCount = 0
+                        streamEndedRetryCount = 0
+                        startChannelStream(ch, urlIdx + 1, false)
+                    }
+                    else -> {
+                        playerError = "频道信号暂不可用，请切换备用线路或其他频道"
+                    }
                 }
             }
         }
@@ -239,16 +303,9 @@ fun LiveTvScreen(
     }
 
     val playChannel: (LiveChannel, Int) -> Unit = { ch, idx ->
-        if (ch.urls.isNotEmpty()) {
-            val safeIdx = idx.coerceIn(0, ch.urls.lastIndex)
-            activeChannel = ch
-            urlIdx = safeIdx
-            playerError = ""
-            showOverlay = true
-            exoPlayer.setMediaItem(MediaItem.fromUri(ch.urls[safeIdx]))
-            exoPlayer.prepare()
-            exoPlayer.playWhenReady = true
-        }
+        behindWindowRetryCount = 0
+        streamEndedRetryCount = 0
+        startChannelStream(ch, idx, false)
     }
 
     // 拼接收藏虚拟分组 + 实际解析分组

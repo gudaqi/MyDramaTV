@@ -59,6 +59,7 @@ import com.mydramatv.android.data.DramaEpisode
 import com.mydramatv.android.data.DramaSeries
 import com.mydramatv.android.data.LocalPrefs
 import com.mydramatv.android.ui.components.ElegantPillChip
+import com.mydramatv.android.ui.components.ObserveLifecyclePause
 import com.mydramatv.android.ui.components.ThinDraggableSeekBar
 import com.mydramatv.android.ui.components.buildPlaybackExoPlayer
 import com.mydramatv.android.ui.components.formatDurationMs
@@ -253,17 +254,22 @@ private fun ShortDramaPagerBody(
     var isDraggingBar by remember { mutableStateOf(false) }
     var dragPreviewMs by remember { mutableLongStateOf(0L) }
 
-    // 复用单实例调优 ExoPlayer（快速起播、关键帧瞬时快进、音频焦点接管）
+    // 复用单实例调优 ExoPlayer（快速起播、关键帧瞬时快进、严格限制内存、音频焦点接管）
     val exoPlayer = remember(context) {
         buildPlaybackExoPlayer(
             context = context,
-            minBufferMs = 10_000,
-            maxBufferMs = 25_000,
-            startBufferMs = 700,
-            rebufferMs = 1_100,
-            seekClosestSync = true
+            minBufferMs = 6_000,
+            maxBufferMs = 15_000,
+            startBufferMs = 400,
+            rebufferMs = 800,
+            seekClosestSync = true,
+            targetBufferBytes = 8 * 1024 * 1024,
+            backBufferMs = 0,
+            minRetryCount = 3
         )
     }
+
+    ObserveLifecyclePause(exoPlayer)
 
     /**
      * 持久化当前集数和秒级播放位置到本机偏好。
@@ -405,7 +411,11 @@ private fun ShortDramaPagerBody(
                 if (nearEnd) {
                     runCatching {
                         val nextUrl = api.hgResolvePlay(nextEp.id).playUrl
-                        if (nextUrl.isNotEmpty()) prefetchedUrls[nextIdx] = nextUrl
+                        if (nextUrl.isNotEmpty()) {
+                            prefetchedUrls.keys.filter { it < activePage - 1 || it > activePage + 2 }
+                                .forEach { prefetchedUrls.remove(it) }
+                            prefetchedUrls[nextIdx] = nextUrl
+                        }
                     }
                     break
                 }
