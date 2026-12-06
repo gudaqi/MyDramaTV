@@ -19,6 +19,7 @@ type hgSeriesDTO struct {
 	Category     string   `json:"category"`
 	StatusText   string   `json:"statusText"`
 	EpisodeCount int      `json:"episodeCount"`
+	RankPosition int      `json:"rankPosition,omitempty"`
 	Actors       []string `json:"actors"`
 	Tags         []string `json:"tags"`
 }
@@ -143,11 +144,72 @@ func (s *Server) handleHGRank(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err)
 		return
 	}
+	// 若无参初次请求仅返回榜单板块目录而无条目，自动选用默认选中板块再拉一次真实榜单条目
+	if len(page.Items) == 0 && len(page.Contents) > 0 && content == "" && board == "" {
+		pickedContent := ""
+		pickedBoard := ""
+		for _, c := range page.Contents {
+			if c.Selected || pickedContent == "" {
+				pickedContent = c.ID
+				pickedBoard = ""
+				for _, b := range c.Boards {
+					if b.Selected || pickedBoard == "" {
+						pickedBoard = b.ID
+					}
+					if b.Selected {
+						break
+					}
+				}
+				if c.Selected {
+					break
+				}
+			}
+		}
+		if pickedContent != "" || pickedBoard != "" {
+			if p2, err2 := s.hg.ShortRank(r.Context(), pickedContent, pickedBoard, cursor); err2 == nil {
+				page = p2
+			}
+		}
+	}
+
+	type rankBoardDTO struct {
+		ContentID string `json:"contentId"`
+		BoardID   string `json:"boardId"`
+		Name      string `json:"name"`
+		Selected  bool   `json:"selected"`
+	}
+	var boards []rankBoardDTO
+	for _, c := range page.Contents {
+		for _, b := range c.Boards {
+			label := b.Name
+			if len(page.Contents) > 1 && c.Name != "" && !strings.Contains(b.Name, c.Name) {
+				label = c.Name + " · " + b.Name
+			}
+			boards = append(boards, rankBoardDTO{
+				ContentID: c.ID,
+				BoardID:   b.ID,
+				Name:      label,
+				Selected:  (c.ID == page.Content && b.ID == page.Board) || (page.Board == "" && c.Selected && b.Selected),
+			})
+		}
+	}
+	if boards == nil {
+		boards = []rankBoardDTO{}
+	}
+
 	items := make([]hgSeriesDTO, 0, len(page.Items))
-	for _, it := range page.Items {
+	for i, it := range page.Items {
 		cover := ""
 		if it.CoverURL != "" {
 			cover = s.baseURL() + "/api/hg/image?url=" + url.QueryEscape(it.CoverURL)
+		}
+		actors := []string{}
+		if strings.TrimSpace(it.Actor) != "" {
+			actors = []string{strings.TrimSpace(it.Actor)}
+		}
+		pos := it.Position
+		if pos <= 0 && cursor == "" {
+			pos = i + 1
 		}
 		items = append(items, hgSeriesDTO{
 			ID:           it.SeriesID,
@@ -156,7 +218,8 @@ func (s *Server) handleHGRank(w http.ResponseWriter, r *http.Request) {
 			Abstract:     it.Intro,
 			Score:        it.Score,
 			EpisodeCount: it.EpisodeCount,
-			Actors:       []string{},
+			RankPosition: pos,
+			Actors:       actors,
 			Tags:         []string{},
 		})
 	}
@@ -164,6 +227,9 @@ func (s *Server) handleHGRank(w http.ResponseWriter, r *http.Request) {
 		"items":   items,
 		"cursor":  page.Cursor,
 		"hasMore": page.HasMore,
+		"content": page.Content,
+		"board":   page.Board,
+		"boards":  boards,
 	})
 }
 

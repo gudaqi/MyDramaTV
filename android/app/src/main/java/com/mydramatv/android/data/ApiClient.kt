@@ -67,6 +67,7 @@ class ApiClient(private val baseUrl: String) {
             category = obj.optString("category"),
             statusText = obj.optString("statusText"),
             episodeCount = obj.optInt("episodeCount", 0),
+            rankPosition = obj.optInt("rankPosition", 0),
             actors = jsonArrayToStrings(obj.optJSONArray("actors")),
             tags = jsonArrayToStrings(obj.optJSONArray("tags"))
         )
@@ -130,13 +131,24 @@ class ApiClient(private val baseUrl: String) {
     }
 
     /**
-     * 获取红果短剧排行榜列表。
+     * 获取红果短剧排行榜列表及真实子榜分组。
      *
      * @param cursor 分页游标
+     * @param contentId 可选内容大类 ID（如真人剧/漫剧）
+     * @param boardId 可选榜单类型 ID（如热播榜/新剧榜）
      * @return 红果短剧分页结果
      */
-    suspend fun hgRank(cursor: String = ""): DramaPage {
-        val json = getJson("/api/hg/rank", mapOf("cursor" to cursor))
+    suspend fun hgRank(
+        cursor: String = "",
+        contentId: String = "",
+        boardId: String = ""
+    ): DramaPage {
+        val params = buildMap {
+            if (cursor.isNotEmpty()) put("cursor", cursor)
+            if (contentId.isNotEmpty()) put("content", contentId)
+            if (boardId.isNotEmpty()) put("board", boardId)
+        }
+        val json = getJson("/api/hg/rank", params)
         return parseDramaPage(json)
     }
 
@@ -166,10 +178,31 @@ class ApiClient(private val baseUrl: String) {
                 arr.optJSONObject(i)?.let { items.add(parseDramaSeries(it)) }
             }
         }
+        val boardsArr = json.optJSONArray("boards")
+        val boards = mutableListOf<DramaRankBoard>()
+        if (boardsArr != null) {
+            for (i in 0 until boardsArr.length()) {
+                val bObj = boardsArr.optJSONObject(i) ?: continue
+                val name = bObj.optString("name")
+                if (name.isNotEmpty()) {
+                    boards.add(
+                        DramaRankBoard(
+                            contentId = bObj.optString("contentId"),
+                            boardId = bObj.optString("boardId"),
+                            name = name,
+                            selected = bObj.optBoolean("selected", false)
+                        )
+                    )
+                }
+            }
+        }
         return DramaPage(
             items = items,
             cursor = json.optString("cursor"),
-            hasMore = json.optBoolean("hasMore", false)
+            hasMore = json.optBoolean("hasMore", false),
+            contentId = json.optString("content"),
+            boardId = json.optString("board"),
+            boards = boards
         )
     }
 

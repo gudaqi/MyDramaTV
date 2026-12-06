@@ -4,6 +4,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items as listItems
+import androidx.compose.foundation.lazy.itemsIndexed as listItemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -36,6 +40,7 @@ import com.mydramatv.android.data.DramaSeries
 import com.mydramatv.android.data.LocalPrefs
 import com.mydramatv.android.data.WatchRecord
 import com.mydramatv.android.ui.DramaTabState
+import com.mydramatv.android.ui.components.ElegantPillChip
 import com.mydramatv.android.ui.components.HomeSearchTopBar
 import com.mydramatv.android.ui.components.PosterGridSkeleton
 import com.mydramatv.android.ui.components.ResumeHistoryStrip
@@ -91,14 +96,11 @@ fun DramaScreen(
      * @param isPull true 表示用户手动下拉刷新触发
      */
     val executeLoad: suspend (Boolean, Boolean) -> Unit = { reset, isPull ->
-        val targetKey = if (state.submittedQuery.isNotEmpty()) {
-            "search:${state.submittedQuery}"
-        } else if (state.activeTab == 1) {
-            "rank"
-        } else if (state.activeTab == 2) {
-            "hot"
-        } else {
-            "discover"
+        val targetKey = when {
+            state.submittedQuery.isNotEmpty() -> "search:${state.submittedQuery}"
+            state.activeTab == 1 -> "rank:${state.rankContentId}:${state.rankBoardId}"
+            state.activeTab == 2 -> "hot"
+            else -> "discover"
         }
 
         if (targetKey == "hot") {
@@ -115,6 +117,12 @@ fun DramaScreen(
             }
         } else if (reset || (!loadingMore && state.hasMore)) {
             if (reset) {
+                // 切换分页时立即清空旧分页数据，展示骨架屏且防止报错后误留上一页内容
+                if (!isPull && state.loadedKey != targetKey) {
+                    state.items = emptyList()
+                    state.cursor = ""
+                    state.hasMore = false
+                }
                 if (isPull) refreshing = true else loading = true
                 errorMsg = ""
             } else {
@@ -124,12 +132,23 @@ fun DramaScreen(
                 val reqCursor = if (reset) "" else state.cursor
                 val page = when {
                     state.submittedQuery.isNotEmpty() -> api.hgSearch(state.submittedQuery, reqCursor)
-                    state.activeTab == 1 -> api.hgRank(reqCursor)
+                    state.activeTab == 1 -> api.hgRank(reqCursor, state.rankContentId, state.rankBoardId)
                     else -> api.hgDiscover(cursor = reqCursor)
                 }
                 if (reset) {
                     state.items = page.items
-                    state.loadedKey = targetKey
+                    if (state.submittedQuery.isEmpty() && state.activeTab == 1) {
+                        if (page.boards.isNotEmpty()) {
+                            state.rankBoards = page.boards
+                        }
+                        if (state.rankContentId.isEmpty() && page.contentId.isNotEmpty()) {
+                            state.rankContentId = page.contentId
+                            state.rankBoardId = page.boardId
+                        }
+                        state.loadedKey = "rank:${state.rankContentId}:${state.rankBoardId}"
+                    } else {
+                        state.loadedKey = targetKey
+                    }
                 } else {
                     val existing = state.items.map { it.id }.toSet()
                     state.items = state.items + page.items.filter { it.id !in existing }
@@ -153,15 +172,12 @@ fun DramaScreen(
         }
     }
 
-    LaunchedEffect(state.activeTab, state.submittedQuery) {
-        val targetKey = if (state.submittedQuery.isNotEmpty()) {
-            "search:${state.submittedQuery}"
-        } else if (state.activeTab == 1) {
-            "rank"
-        } else if (state.activeTab == 2) {
-            "hot"
-        } else {
-            "discover"
+    LaunchedEffect(state.activeTab, state.submittedQuery, state.rankContentId, state.rankBoardId) {
+        val targetKey = when {
+            state.submittedQuery.isNotEmpty() -> "search:${state.submittedQuery}"
+            state.activeTab == 1 -> "rank:${state.rankContentId}:${state.rankBoardId}"
+            state.activeTab == 2 -> "hot"
+            else -> "discover"
         }
         if (targetKey == "hot") {
             if (state.hotWords.isEmpty()) {
@@ -173,7 +189,8 @@ fun DramaScreen(
     }
 
     val isSearching = state.submittedQuery.isNotEmpty()
-    val showBanner = !isSearching && state.activeTab != 2 && state.items.size >= 6
+    val isRankTab = !isSearching && state.activeTab == 1
+    val showBanner = !isSearching && state.activeTab == 0 && state.items.size >= 6
     val bannerItems = remember(showBanner, state.items) {
         if (showBanner) state.items.take(3) else emptyList()
     }
@@ -181,9 +198,9 @@ fun DramaScreen(
         if (showBanner) state.items.drop(3) else state.items
     }
 
-    // 触底预加载下一页
+    // 推荐发现 / 搜索结果 3 列网格触底预加载下一页
     LaunchedEffect(state.gridState, gridItems.size, state.hasMore, isSearching, state.activeTab) {
-        if (!isSearching && state.activeTab == 2) return@LaunchedEffect
+        if (!isSearching && state.activeTab != 0) return@LaunchedEffect
         snapshotFlow {
             val layout = state.gridState.layoutInfo
             val total = layout.totalItemsCount
@@ -191,6 +208,21 @@ fun DramaScreen(
             lastVisible to total
         }.collect { (lastVisible, total) ->
             if (total > 0 && lastVisible >= total - 4 && state.hasMore && !loading && !loadingMore) {
+                executeLoad(false, false)
+            }
+        }
+    }
+
+    // 热播榜单列表触底预加载下一页
+    LaunchedEffect(state.rankListState, state.items.size, state.hasMore, isRankTab) {
+        if (!isRankTab) return@LaunchedEffect
+        snapshotFlow {
+            val layout = state.rankListState.layoutInfo
+            val total = layout.totalItemsCount
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible to total
+        }.collect { (lastVisible, total) ->
+            if (total > 0 && lastVisible >= total - 3 && state.hasMore && !loading && !loadingMore) {
                 executeLoad(false, false)
             }
         }
@@ -376,7 +408,7 @@ fun DramaScreen(
 
                 // 2. 首屏或切换加载骨架屏
                 loading && state.items.isEmpty() -> {
-                    PosterGridSkeleton(showBanner = !isSearching)
+                    PosterGridSkeleton(showBanner = !isSearching && state.activeTab == 0)
                 }
 
                 // 3. 错误或空状态
@@ -387,7 +419,78 @@ fun DramaScreen(
                     )
                 }
 
-                // 4. 推荐 / 榜单 / 搜索结果 3 列海报流
+                // 4. 热播榜单专属 TOP 排行视图（带真实子榜筛选 + 金银铜名次徽章）
+                isRankTab -> {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (state.rankBoards.isNotEmpty()) {
+                            LazyRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(ext.barBg)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listItems(
+                                    items = state.rankBoards,
+                                    key = { "${it.contentId}:${it.boardId}:${it.name}" }
+                                ) { board ->
+                                    val isSelected = if (state.rankBoardId.isNotEmpty()) {
+                                        board.contentId == state.rankContentId && board.boardId == state.rankBoardId
+                                    } else {
+                                        board.selected
+                                    }
+                                    ElegantPillChip(
+                                        text = board.name,
+                                        selected = isSelected,
+                                        onClick = {
+                                            if (board.contentId != state.rankContentId || board.boardId != state.rankBoardId) {
+                                                state.rankContentId = board.contentId
+                                                state.rankBoardId = board.boardId
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = ext.divider, thickness = 0.5.dp)
+                        }
+                        LazyColumn(
+                            state = state.rankListState,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            listItemsIndexed(
+                                items = state.items,
+                                key = { idx, item -> "rank_${item.id}_$idx" }
+                            ) { idx, item ->
+                                val rankNo = if (item.rankPosition > 0) item.rankPosition else idx + 1
+                                DramaRankCard(
+                                    rank = rankNo,
+                                    item = item,
+                                    onClick = { onSelectSeries(item) }
+                                )
+                            }
+                            if (loadingMore) {
+                                item(key = "rank_loading_more") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(20.dp),
+                                            strokeWidth = 2.dp,
+                                            color = ext.accent
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 5. 推荐发现 / 搜索结果 3 列海报流
                 else -> {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(3),
@@ -725,6 +828,144 @@ private fun DramaPosterCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+/**
+ * 热播榜单专属排行卡片：左侧 TOP 名次徽章 + 竖版封面海报，右侧展示剧名、评分集数、主演与简介。
+ *
+ * @param rank 真实榜单名次（从 1 开始）
+ * @param item 短剧条目数据模型
+ * @param onClick 点击卡片进入短剧播放器
+ */
+@Composable
+private fun DramaRankCard(
+    rank: Int,
+    item: DramaSeries,
+    onClick: () -> Unit
+) {
+    val ext = LocalAppColors.current
+    val badgeBg = when (rank) {
+        1 -> Color(0xFFF59E0B)
+        2 -> Color(0xFF94A3B8)
+        3 -> Color(0xFFD97706)
+        else -> ext.inputBg
+    }
+    val badgeText = if (rank <= 3) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(0.5.dp, ext.divider, RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(68.dp)
+                    .height(92.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(ext.inputBg)
+            ) {
+                AsyncImage(
+                    model = item.coverUrl,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .padding(4.dp)
+                        .size(width = 24.dp, height = 18.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(badgeBg),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "$rank",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = badgeText
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(12.dp))
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = item.title,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (item.score.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(5.dp),
+                            color = ext.softAccentBg
+                        ) {
+                            Text(
+                                text = "★ ${item.score}",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = ext.accent,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    if (item.episodeCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(5.dp),
+                            color = ext.inputBg
+                        ) {
+                            Text(
+                                text = "${item.episodeCount}集",
+                                fontSize = 10.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    if (item.actors.isNotEmpty()) {
+                        Text(
+                            text = item.actors.joinToString(" · "),
+                            fontSize = 11.sp,
+                            color = ext.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                    }
+                }
+
+                if (item.abstractText.isNotEmpty()) {
+                    Text(
+                        text = item.abstractText,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
     }
 }

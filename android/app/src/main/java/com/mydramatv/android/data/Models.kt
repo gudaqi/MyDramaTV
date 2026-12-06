@@ -22,8 +22,19 @@ data class DramaSeries(
     val category: String = "",
     val statusText: String = "",
     val episodeCount: Int = 0,
+    val rankPosition: Int = 0,
     val actors: List<String> = emptyList(),
     val tags: List<String> = emptyList()
+)
+
+/**
+ * 红果短剧热播榜单分组与子榜选项（由真实榜单接口返回）。
+ */
+data class DramaRankBoard(
+    val contentId: String = "",
+    val boardId: String = "",
+    val name: String = "",
+    val selected: Boolean = false
 )
 
 /**
@@ -32,7 +43,10 @@ data class DramaSeries(
 data class DramaPage(
     val items: List<DramaSeries> = emptyList(),
     val cursor: String = "",
-    val hasMore: Boolean = false
+    val hasMore: Boolean = false,
+    val contentId: String = "",
+    val boardId: String = "",
+    val boards: List<DramaRankBoard> = emptyList()
 )
 
 /**

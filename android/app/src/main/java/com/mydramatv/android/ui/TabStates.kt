@@ -1,10 +1,12 @@
 package com.mydramatv.android.ui
 
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.mydramatv.android.data.DramaRankBoard
 import com.mydramatv.android.data.DramaSeries
 import com.mydramatv.android.data.LiveGroup
 import com.mydramatv.android.data.VodCategory
@@ -12,7 +14,7 @@ import com.mydramatv.android.data.VodItem
 import com.mydramatv.android.data.VodSite
 
 /**
- * 短剧页轻量状态容器：在底部 Tab 切换时保留已加载列表、热搜词与滚动位置，避免重复请求浪费流量。
+ * 短剧页轻量状态容器：在底部 Tab 切换时保留已加载列表、热搜词、榜单分支与滚动位置，避免重复请求浪费流量。
  */
 class DramaTabState {
     var activeTab by mutableIntStateOf(0)
@@ -20,10 +22,14 @@ class DramaTabState {
     var submittedQuery by mutableStateOf("")
     var items by mutableStateOf<List<DramaSeries>>(emptyList())
     var hotWords by mutableStateOf<List<String>>(emptyList())
+    var rankBoards by mutableStateOf<List<DramaRankBoard>>(emptyList())
+    var rankContentId by mutableStateOf("")
+    var rankBoardId by mutableStateOf("")
     var cursor by mutableStateOf("")
     var hasMore by mutableStateOf(false)
     var loadedKey by mutableStateOf("")
     val gridState: LazyGridState = LazyGridState()
+    val rankListState: LazyListState = LazyListState()
 }
 
 /**
