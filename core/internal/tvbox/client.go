@@ -194,6 +194,16 @@ func (c *Client) prefersProxy(host string) bool {
 	return time.Now().Before(c.proxyHosts[host])
 }
 
+func (c *Client) hasMediaProxy(req *http.Request) bool {
+	if c.proxy.Load() != nil {
+		return true
+	}
+	if req != nil && req.URL != nil && netproxy.System(req.URL.Scheme) != nil {
+		return true
+	}
+	return false
+}
+
 func (c *Client) markProxyHost(host string) {
 	c.mu.Lock()
 	if c.proxyHosts == nil {
@@ -262,6 +272,7 @@ func (m *mediaRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	needFallback := err != nil || (resp != nil && resp.StatusCode >= 400)
 	if !canFallback || !needFallback || req.Context().Err() != nil {
 		if err == nil && resp != nil && req.Method == http.MethodGet &&
+			m.c.hasMediaProxy(req) &&
 			(resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent) &&
 			(resp.ContentLength < 0 || resp.ContentLength >= slowDirectMinBodyBytes) &&
 			resp.Body != nil {

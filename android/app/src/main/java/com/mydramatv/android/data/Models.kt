@@ -119,6 +119,15 @@ data class VodHomeResult(
 )
 
 /**
+ * 影视点播分类分页结果模型。
+ */
+data class VodCategoryPage(
+    val items: List<VodItem> = emptyList(),
+    val page: Int = 1,
+    val hasMore: Boolean = false
+)
+
+/**
  * 影视点播单集模型。
  */
 data class VodEpisode(

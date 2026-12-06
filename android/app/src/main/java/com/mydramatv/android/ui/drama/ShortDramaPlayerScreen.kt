@@ -11,7 +11,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -26,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
@@ -37,9 +37,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,10 +51,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
@@ -63,18 +59,21 @@ import com.mydramatv.android.data.DramaEpisode
 import com.mydramatv.android.data.DramaSeries
 import com.mydramatv.android.data.LocalPrefs
 import com.mydramatv.android.ui.components.ElegantPillChip
+import com.mydramatv.android.ui.components.ThinDraggableSeekBar
+import com.mydramatv.android.ui.components.buildPlaybackExoPlayer
+import com.mydramatv.android.ui.components.formatDurationMs
 import com.mydramatv.android.ui.theme.LocalAppColors
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import okhttp3.OkHttpClient
-import java.util.concurrent.TimeUnit
 
 /**
  * 抖音 / 红果短剧风格沉浸式竖屏刷剧页：
- * - 点短剧海报直达播放（自动恢复上次续播集数，省去多余中间详情页）；
- * - 支持上下滑动（VerticalPager）丝滑切集，单集播完自动平滑翻页连播下一集；
- * - 单一 ExoPlayer 复用架构：仅当前可见集解码拉流，后台不偷跑流量、不占多余内存；
- * - 全套顺手手势：单击秒暂停/继续、长按 2.0x 倍速快进松手恢复、底部超细进度条精准拖动、一键选集与简介抽屉。
+ * - 并发拉取详情与选集列表，减少等待直接秒开首集；
+ * - 支持秒级断点续播、上下滑丝滑切集、播完自动翻页连播下一集；
+ * - 单实例 ExoPlayer + 关键帧快进吸附 + 音频焦点接管，绝不后台偷跑流量或叠音；
+ * - 单击暂停/继续、长按 2.0x 倍速快进松手恢复、适应/铺满比例切换、高灵敏进度条与分组选集抽屉。
  *
  * @param api 本地 Go 核心 API 客户端
  * @param prefs 本地偏好设置管理器（读写续播进度）
@@ -90,7 +89,6 @@ fun ShortDramaPlayerScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val ext = LocalAppColors.current
 
     var detail by remember(initialSeries.id) { mutableStateOf(initialSeries) }
@@ -98,19 +96,21 @@ fun ShortDramaPlayerScreen(
     var listLoading by remember(initialSeries.id) { mutableStateOf(true) }
     var listError by remember(initialSeries.id) { mutableStateOf("") }
 
-    val savedIndex = remember(initialSeries.id) {
-        prefs.getWatchProgress("hg:${initialSeries.id}")?.episodeIndex ?: 0
-    }
+    val savedRecord = remember(initialSeries.id) { prefs.getWatchProgress("hg:${initialSeries.id}") }
+    val savedIndex = savedRecord?.episodeIndex ?: 0
+    val savedPositionMs = savedRecord?.positionMs ?: 0L
 
-    // 加载完整剧集信息与全部选集列表
+    // 并发拉取完整详情和选集列表，缩短打开首屏等待
     LaunchedEffect(initialSeries.id) {
         listLoading = true
         listError = ""
         runCatching {
-            val fullDetail = runCatching { api.hgSeriesDetail(initialSeries.id) }.getOrDefault(initialSeries)
-            val epList = api.hgEpisodes(initialSeries.id)
-            detail = fullDetail
-            episodes = epList
+            coroutineScope {
+                val detailDeferred = async { runCatching { api.hgSeriesDetail(initialSeries.id) }.getOrDefault(initialSeries) }
+                val episodesDeferred = async { api.hgEpisodes(initialSeries.id) }
+                detail = detailDeferred.await()
+                episodes = episodesDeferred.await()
+            }
         }.onFailure { err ->
             listError = err.message ?: "加载短剧选集失败"
         }
@@ -202,6 +202,7 @@ fun ShortDramaPlayerScreen(
                 detail = detail,
                 episodes = episodes,
                 initialPage = savedIndex.coerceIn(0, (episodes.size - 1).coerceAtLeast(0)),
+                initialResumePositionMs = savedPositionMs,
                 onBack = onBack
             )
         }
@@ -216,6 +217,7 @@ fun ShortDramaPlayerScreen(
  * @param detail 短剧详情对象
  * @param episodes 完整分集列表
  * @param initialPage 初始定位集数索引
+ * @param initialResumePositionMs 初始集数上次保存的秒级进度
  * @param onBack 返回回调
  */
 @OptIn(UnstableApi::class)
@@ -226,6 +228,7 @@ private fun ShortDramaPagerBody(
     detail: DramaSeries,
     episodes: List<DramaEpisode>,
     initialPage: Int,
+    initialResumePositionMs: Long,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -240,36 +243,49 @@ private fun ShortDramaPagerBody(
     var isPaused by remember { mutableStateOf(false) }
     var normalSpeed by remember { mutableFloatStateOf(1.0f) }
     var isLongPressFast by remember { mutableStateOf(false) }
+    var fillScreen by remember { mutableStateOf(false) }
     var showEpisodeSheet by remember { mutableStateOf(false) }
     var showIntroSheet by remember { mutableStateOf(false) }
+    var appliedInitialSeek by remember(detail.id) { mutableStateOf(false) }
 
     var currentPosMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var isDraggingBar by remember { mutableStateOf(false) }
     var dragPreviewMs by remember { mutableLongStateOf(0L) }
 
-    // 复用单实例 ExoPlayer（OkHttp 连接池 + 抗抖动省流量缓冲），任何时候仅解码当前一集
+    // 复用单实例调优 ExoPlayer（快速起播、关键帧瞬时快进、音频焦点接管）
     val exoPlayer = remember(context) {
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(10_000, 25_000, 1_500, 3_500)
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
-        val okClient = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .retryOnConnectionFailure(true)
-            .build()
-        val httpFactory = OkHttpDataSource.Factory(okClient)
-        ExoPlayer.Builder(context)
-            .setLoadControl(loadControl)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
-            .build()
-            .apply { playWhenReady = true }
+        buildPlaybackExoPlayer(
+            context = context,
+            minBufferMs = 10_000,
+            maxBufferMs = 25_000,
+            startBufferMs = 700,
+            rebufferMs = 1_100,
+            seekClosestSync = true
+        )
     }
 
-    // 监听播完自动平滑上滑连播下一集，以及实时播放/缓冲状态
+    /**
+     * 持久化当前集数和秒级播放位置到本机偏好。
+     */
+    fun persistCurrentProgress() {
+        val pageIdx = pagerState.settledPage.coerceIn(0, episodes.lastIndex)
+        val ep = episodes.getOrNull(pageIdx) ?: return
+        val epLabel = ep.title.ifEmpty { "第${if (ep.index > 0) ep.index else pageIdx + 1}集" }
+        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val dur = exoPlayer.duration.coerceAtLeast(ep.durationMs.coerceAtLeast(0L))
+        prefs.saveWatchProgress(
+            key = "hg:${detail.id}",
+            title = detail.title,
+            episodeIndex = pageIdx,
+            episodeTitle = epLabel,
+            positionMs = pos,
+            durationMs = dur,
+            coverUrl = detail.coverUrl,
+            type = "hg"
+        )
+    }
+
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -279,9 +295,7 @@ private fun ShortDramaPagerBody(
                     Player.STATE_ENDED -> {
                         val next = pagerState.settledPage + 1
                         if (next < episodes.size) {
-                            scope.launch {
-                                pagerState.animateScrollToPage(next)
-                            }
+                            scope.launch { pagerState.animateScrollToPage(next) }
                         }
                     }
                 }
@@ -302,13 +316,15 @@ private fun ShortDramaPagerBody(
         }
         exoPlayer.addListener(listener)
         onDispose {
+            persistCurrentProgress()
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }
     }
 
-    // 定时刷新当前进度条与总时长（低频 300ms，几乎零 CPU 开销）
+    // 定时同步进度条，每 3 秒顺手保存一次秒级续播点
     LaunchedEffect(exoPlayer) {
+        var tick = 0
         while (true) {
             if (!isDraggingBar) {
                 val dur = exoPlayer.duration
@@ -316,21 +332,42 @@ private fun ShortDramaPagerBody(
                 if (dur > 0L) durationMs = dur
                 if (pos >= 0L) currentPosMs = pos
             }
+            tick++
+            if (tick % 10 == 0 && exoPlayer.isPlaying) {
+                persistCurrentProgress()
+            }
             delay(300)
         }
     }
 
-    // 解析并起播指定集数索引的挂起 Lambda（Kotlin 不允许局部 suspend fun，改用挂起函数值）
+    // 解析并起播指定集数索引的挂起 Lambda
     val loadAndPlayEpisode: suspend (Int) -> Unit = { pageIdx ->
         val ep = episodes.getOrNull(pageIdx)
         if (ep != null) {
             val epLabel = ep.title.ifEmpty { "第${if (ep.index > 0) ep.index else pageIdx + 1}集" }
-            prefs.saveWatchProgress("hg:${detail.id}", detail.title, pageIdx, epLabel)
+            val startSeekMs = if (!appliedInitialSeek && pageIdx == initialPage && initialResumePositionMs > 3_000L) {
+                appliedInitialSeek = true
+                initialResumePositionMs
+            } else {
+                appliedInitialSeek = true
+                0L
+            }
+
+            prefs.saveWatchProgress(
+                key = "hg:${detail.id}",
+                title = detail.title,
+                episodeIndex = pageIdx,
+                episodeTitle = epLabel,
+                positionMs = startSeekMs,
+                durationMs = ep.durationMs.coerceAtLeast(0L),
+                coverUrl = detail.coverUrl,
+                type = "hg"
+            )
 
             videoLoading = true
             playError = ""
             isPaused = false
-            currentPosMs = 0L
+            currentPosMs = startSeekMs
             durationMs = ep.durationMs.coerceAtLeast(0L)
             exoPlayer.stop()
 
@@ -341,6 +378,9 @@ private fun ShortDramaPagerBody(
                 if (url.isEmpty()) throw IllegalStateException("未解析到视频地址")
                 exoPlayer.setMediaItem(MediaItem.fromUri(url))
                 exoPlayer.playbackParameters = PlaybackParameters(normalSpeed)
+                if (startSeekMs > 0L) {
+                    exoPlayer.seekTo(startSeekMs)
+                }
                 exoPlayer.prepare()
                 exoPlayer.playWhenReady = true
             }.onFailure { err ->
@@ -350,7 +390,6 @@ private fun ShortDramaPagerBody(
         }
     }
 
-    // 当用户上下滑动停稳在某一集时自动切播，并在观看到 65% 或最后 25 秒时静默预解析下一集
     val activePage = pagerState.settledPage
     LaunchedEffect(activePage) {
         loadAndPlayEpisode(activePage)
@@ -379,7 +418,6 @@ private fun ShortDramaPagerBody(
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        // 抖音/红果同款垂直翻页刷剧容器
         VerticalPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize()
@@ -435,11 +473,18 @@ private fun ShortDramaPagerBody(
                             if (pv.player !== exoPlayer) {
                                 pv.player = exoPlayer
                             }
+                            val targetResize = if (fillScreen) {
+                                AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                            } else {
+                                AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            }
+                            if (pv.resizeMode != targetResize) {
+                                pv.resizeMode = targetResize
+                            }
                         },
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    // 非当前集仅展示封面图占位，零解码器开销、零偷跑流量
                     val thumb = ep.coverUrl.ifEmpty { detail.coverUrl }
                     if (thumb.isNotEmpty()) {
                         AsyncImage(
@@ -452,7 +497,7 @@ private fun ShortDramaPagerBody(
                     }
                 }
 
-                // 底部柔和暗角遮罩，确保白色文字在亮画面上也清晰可读
+                // 底部柔和暗角遮罩
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -465,7 +510,6 @@ private fun ShortDramaPagerBody(
                         )
                 )
 
-                // 居中暂停图标
                 AnimatedVisibility(
                     visible = isCurrent && isPaused && !videoLoading && playError.isEmpty(),
                     enter = fadeIn(),
@@ -488,7 +532,6 @@ private fun ShortDramaPagerBody(
                     }
                 }
 
-                // 居中加载转圈
                 if (isCurrent && videoLoading && playError.isEmpty()) {
                     CircularProgressIndicator(
                         modifier = Modifier
@@ -499,7 +542,6 @@ private fun ShortDramaPagerBody(
                     )
                 }
 
-                // 播放失败重试浮卡
                 if (isCurrent && playError.isNotEmpty()) {
                     Card(
                         modifier = Modifier
@@ -527,7 +569,7 @@ private fun ShortDramaPagerBody(
             }
         }
 
-        // 顶部极简透明返回栏 + 长按 2.0x 提示胶囊
+        // 顶部透明返回栏 + 2.0x 提示
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -566,7 +608,7 @@ private fun ShortDramaPagerBody(
             }
         }
 
-        // 拖动进度条时画面居中浮现大号时间预览
+        // 拖动进度条时画面居中时间预览
         AnimatedVisibility(
             visible = isDraggingBar && durationMs > 0L,
             enter = fadeIn(),
@@ -588,14 +630,14 @@ private fun ShortDramaPagerBody(
             }
         }
 
-        // 右侧单手大拇指快捷操作列（选集 / 倍速 / 剧情）
+        // 右侧单手大拇指快捷操作列
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
                 .padding(end = 12.dp, bottom = 78.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             DramaSideAction(
                 icon = Icons.AutoMirrored.Filled.List,
@@ -616,24 +658,29 @@ private fun ShortDramaPagerBody(
                 }
             )
             DramaSideAction(
+                icon = Icons.Default.AspectRatio,
+                label = if (fillScreen) "铺满" else "适应",
+                onClick = { fillScreen = !fillScreen }
+            )
+            DramaSideAction(
                 icon = Icons.Default.Info,
                 label = "剧情",
                 onClick = { showIntroSheet = true }
             )
         }
 
-        // 底部剧集信息 + 选集条 + 超细 2.5dp 丝滑拖动进度条
+        // 底部剧集信息 + 选集入口 + 超细丝滑进度条
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(bottom = 8.dp)
+                .padding(bottom = 6.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 14.dp, end = 74.dp, bottom = 10.dp)
+                    .padding(start = 14.dp, end = 74.dp, bottom = 6.dp)
             ) {
                 Text(
                     text = detail.title,
@@ -660,7 +707,6 @@ private fun ShortDramaPagerBody(
                     )
                 }
                 Spacer(Modifier.height(8.dp))
-                // 底部快捷拉起选集小胶囊
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
@@ -685,7 +731,6 @@ private fun ShortDramaPagerBody(
                 }
             }
 
-            // 极简超细拖动进度条（平时 2.5dp 不遮画面，手指拖动时变粗）
             ThinDraggableSeekBar(
                 positionMs = if (isDraggingBar) dragPreviewMs else currentPosMs,
                 durationMs = durationMs,
@@ -707,7 +752,6 @@ private fun ShortDramaPagerBody(
         }
     }
 
-    // 分组选集底部抽屉（20 集分组，自动高亮当前集）
     if (showEpisodeSheet) {
         val groupSize = 20
         val groupCount = (episodes.size + groupSize - 1) / groupSize
@@ -783,7 +827,6 @@ private fun ShortDramaPagerBody(
         }
     }
 
-    // 剧情简介底部抽屉
     if (showIntroSheet) {
         ModalBottomSheet(
             onDismissRequest = { showIntroSheet = false },
@@ -859,7 +902,7 @@ private fun ShortDramaPagerBody(
  */
 @Composable
 private fun DramaSideAction(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
     onClick: () -> Unit
 ) {
@@ -891,112 +934,5 @@ private fun DramaSideAction(
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium
         )
-    }
-}
-
-/**
- * 极简超细可拖动进度条：平时 2.5dp 不遮画面，点击或拖动时放大并实时反馈时间位置。
- *
- * @param positionMs 当前播放/拖动进度（毫秒）
- * @param durationMs 总时长（毫秒）
- * @param accentColor 已播放进度高亮色
- * @param isDragging 当前是否处于拖动状态
- * @param onDragStart 开始拖动回调（参数为目标毫秒）
- * @param onDragMove 拖动移动回调（参数为目标毫秒）
- * @param onDragEnd 松手确认跳转回调（参数为目标毫秒）
- */
-@Composable
-fun ThinDraggableSeekBar(
-    positionMs: Long,
-    durationMs: Long,
-    accentColor: Color,
-    isDragging: Boolean,
-    onDragStart: (Long) -> Unit,
-    onDragMove: (Long) -> Unit,
-    onDragEnd: (Long) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    var widthPx by remember { mutableIntStateOf(1) }
-    val fraction = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(22.dp)
-            .padding(horizontal = 14.dp)
-            .onSizeChanged { if (it.width > 0) widthPx = it.width }
-            .pointerInput(durationMs) {
-                detectTapGestures { offset ->
-                    if (durationMs > 0L) {
-                        val ratio = (offset.x / widthPx.toFloat()).coerceIn(0f, 1f)
-                        onDragEnd((durationMs * ratio).toLong())
-                    }
-                }
-            }
-            .pointerInput(durationMs) {
-                var latestMs = 0L
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        if (durationMs > 0L) {
-                            val ratio = (offset.x / widthPx.toFloat()).coerceIn(0f, 1f)
-                            latestMs = (durationMs * ratio).toLong()
-                            onDragStart(latestMs)
-                        }
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        if (durationMs > 0L) {
-                            change.consume()
-                            val ratio = (change.position.x / widthPx.toFloat()).coerceIn(0f, 1f)
-                            latestMs = (durationMs * ratio).toLong()
-                            onDragMove(latestMs)
-                        }
-                    },
-                    onDragEnd = {
-                        if (durationMs > 0L) {
-                            onDragEnd(latestMs)
-                        }
-                    },
-                    onDragCancel = {
-                        if (durationMs > 0L) {
-                            onDragEnd(latestMs)
-                        }
-                    }
-                )
-            },
-        contentAlignment = Alignment.CenterStart
-    ) {
-        val barHeight = if (isDragging) 5.dp else 2.5.dp
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(barHeight)
-                .clip(RoundedCornerShape(3.dp))
-                .background(Color.White.copy(alpha = 0.28f))
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(fraction)
-                    .fillMaxHeight()
-                    .background(if (isDragging) accentColor else Color.White.copy(alpha = 0.92f))
-            )
-        }
-    }
-}
-
-/**
- * 将毫秒时长格式化为易读的 mm:ss 或 HH:mm:ss 字符串。
- *
- * @param ms 毫秒值
- * @return 格式化时间文本
- */
-fun formatDurationMs(ms: Long): String {
-    val totalSec = (ms.coerceAtLeast(0L)) / 1000L
-    val h = totalSec / 3600L
-    val m = (totalSec % 3600L) / 60L
-    val s = totalSec % 60L
-    return if (h > 0L) {
-        String.format(java.util.Locale.US, "%02d:%02d:%02d", h, m, s)
-    } else {
-        String.format(java.util.Locale.US, "%02d:%02d", m, s)
     }
 }

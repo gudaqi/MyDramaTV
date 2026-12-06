@@ -1,14 +1,15 @@
 package com.mydramatv.android.ui
 
-import android.app.Activity
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LiveTv
-import androidx.compose.material.icons.filled.LocalMovies
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -18,14 +19,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.view.WindowCompat
-import com.mydramatv.android.data.*
+import com.mydramatv.android.data.ApiClient
+import com.mydramatv.android.data.AppMode
+import com.mydramatv.android.data.DramaSeries
+import com.mydramatv.android.data.LocalPrefs
+import com.mydramatv.android.data.VodItem
 import com.mydramatv.android.ui.drama.DramaScreen
 import com.mydramatv.android.ui.drama.ShortDramaPlayerScreen
 import com.mydramatv.android.ui.settings.SettingsScreen
@@ -36,110 +39,131 @@ import com.mydramatv.android.ui.tv.VodPlayerScreen
 import com.mydramatv.android.ui.tv.VodScreen
 
 /**
- * 应用根界面容器：
- * - 短剧卡片直达抖音/红果风竖滑刷剧页（ShortDramaPlayerScreen）；
- * - 影视卡片直达 B站风顶部 16:9 宽屏+多线路选集一站式播放页（VodPlayerScreen）；
- * - 全局同步状态栏深浅图标、拦截侧滑返回手势，并保持三个主 Tab 列表状态不重复耗流量。
+ * 应用根视图控制器：
+ * - 统一管理底部 3 个业务模式 Tab 的轻量状态容器（切 Tab 秒切零重刷、切换离开直播页立即停播断流）
+ * - 协调全屏沉浸短剧刷剧页、横版影视播放页与设置页面路由及历史记录实时刷新
  *
- * @param baseUrl 本地 Go 核心 HTTP 服务基础地址
+ * @param baseUrl 本地 Go 媒体核心监听地址（如 http://127.0.0.1:xxxx）
  */
 @Composable
 fun AppRoot(baseUrl: String) {
     val context = LocalContext.current
-    val view = LocalView.current
     val prefs = remember(context) { LocalPrefs(context) }
     val api = remember(baseUrl) { ApiClient(baseUrl) }
 
     var darkTheme by remember { mutableStateOf(prefs.isDarkTheme()) }
     var currentMode by remember { mutableStateOf(AppMode.DRAMA) }
-    var liveUrl by remember { mutableStateOf(prefs.getLiveUrl()) }
+    var liveUrl by remember {
+        mutableStateOf(
+            prefs.getLiveUrl().ifEmpty { LocalPrefs.PUBLIC_LIVE_PRESETS.first().second }
+        )
+    }
     var vodSubUrl by remember { mutableStateOf(prefs.getVodSubUrl()) }
     var liveFullscreen by remember { mutableStateOf(false) }
 
-    var showSettings by remember { mutableStateOf(false) }
     var activeDrama by remember { mutableStateOf<DramaSeries?>(null) }
     var activeVod by remember { mutableStateOf<Pair<VodItem, String>?>(null) }
+    var showSettings by remember { mutableStateOf(false) }
+    var historyRefreshTick by remember { mutableIntStateOf(0) }
 
-    // 三个主 Tab 轻量保活状态：切换底部导航时保留列表与滚动位置，不重复发网请求
     val dramaState = remember { DramaTabState() }
     val liveState = remember { LiveTabState() }
     val vodState = remember { VodTabState() }
 
-    // 精准同步状态栏与底部手势条的图标深浅色
-    val darkStatusBar = darkTheme || activeDrama != null || activeVod != null || liveFullscreen
-    val darkNavBar = darkTheme || activeDrama != null || liveFullscreen
-    SideEffect {
-        val window = (context as? Activity)?.window
-        if (window != null) {
-            val controller = WindowCompat.getInsetsController(window, view)
-            controller.isAppearanceLightStatusBars = !darkStatusBar
-            controller.isAppearanceLightNavigationBars = !darkNavBar
+    val onToggleTheme: () -> Unit = {
+        val next = !darkTheme
+        darkTheme = next
+        prefs.setDarkTheme(next)
+    }
+
+    // 首次进入若存在自定义 TVBox 订阅，则异步通知 Go 核心加载
+    LaunchedEffect(api, vodSubUrl) {
+        if (vodSubUrl.isNotEmpty()) {
+            runCatching { api.tvLoadConfig(vodSubUrl) }
         }
     }
 
-    LaunchedEffect(currentMode) {
-        if (currentMode != AppMode.LIVE_TV) {
-            liveFullscreen = false
+    // 系统返回键分层接管
+    BackHandler(enabled = showSettings || activeDrama != null || activeVod != null) {
+        when {
+            showSettings -> {
+                showSettings = false
+                historyRefreshTick++
+            }
+            activeDrama != null -> {
+                activeDrama = null
+                historyRefreshTick++
+            }
+            activeVod != null -> {
+                activeVod = null
+                historyRefreshTick++
+            }
         }
-    }
-
-    BackHandler(enabled = showSettings && activeDrama == null && activeVod == null) {
-        showSettings = false
     }
 
     MyDramaTVTheme(darkTheme = darkTheme, mode = currentMode) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.background
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
         ) {
             when {
-                // 抖音/红果风竖滑刷短剧页（点击海报直达，自动续播、上下滑切集、播完自动下一集）
                 activeDrama != null -> {
                     ShortDramaPlayerScreen(
                         api = api,
                         prefs = prefs,
                         initialSeries = activeDrama!!,
-                        onBack = { activeDrama = null }
+                        onBack = {
+                            activeDrama = null
+                            historyRefreshTick++
+                        }
                     )
                 }
 
-                // B站风全手势一站式影视播放详情页（点击海报直达，顶窗 16:9 + 下半屏多线路与选集）
                 activeVod != null -> {
-                    val (vodItem, siteKey) = activeVod!!
+                    val (vodItem, fallbackSite) = activeVod!!
                     VodPlayerScreen(
                         api = api,
                         prefs = prefs,
                         initialVod = vodItem,
-                        fallbackSiteKey = siteKey,
-                        onBack = { activeVod = null }
+                        fallbackSiteKey = fallbackSite,
+                        onBack = {
+                            activeVod = null
+                            historyRefreshTick++
+                        }
                     )
                 }
 
-                // 设置与片源管理页
                 showSettings -> {
                     SettingsScreen(
                         api = api,
                         prefs = prefs,
                         darkTheme = darkTheme,
-                        onToggleDarkTheme = {
-                            darkTheme = it
-                            prefs.setDarkTheme(it)
-                        },
                         liveUrl = liveUrl,
-                        onSaveLiveUrl = {
-                            liveUrl = it
-                            prefs.setLiveUrl(it)
-                        },
                         vodSubUrl = vodSubUrl,
-                        onSaveVodSubUrl = {
-                            vodSubUrl = it
-                            prefs.setVodSubUrl(it)
+                        onToggleTheme = onToggleTheme,
+                        onSaveLiveUrl = { newUrl ->
+                            liveUrl = newUrl
+                            prefs.setLiveUrl(newUrl)
+                            liveState.loadedLiveUrl = ""
                         },
-                        onBack = { showSettings = false }
+                        onSaveVodSubUrl = { newUrl ->
+                            vodSubUrl = newUrl
+                            prefs.setVodSubUrl(newUrl)
+                        },
+                        onVodConfigReloaded = {
+                            vodState.sites = emptyList()
+                            vodState.activeSiteKey = ""
+                            vodState.loadedHomeKey = ""
+                            vodState.items = emptyList()
+                        },
+                        onBack = {
+                            showSettings = false
+                            historyRefreshTick++
+                        }
                     )
                 }
 
-                // 主页面（各 Tab 自带紧凑单行顶栏 + 内容区 + 贴底满宽原生底栏）
                 else -> {
                     Column(modifier = Modifier.fillMaxSize()) {
                         Box(
@@ -147,54 +171,64 @@ fun AppRoot(baseUrl: String) {
                                 .weight(1f)
                                 .fillMaxWidth()
                         ) {
-                            when (currentMode) {
-                                AppMode.DRAMA -> {
-                                    DramaScreen(
-                                        api = api,
-                                        state = dramaState,
-                                        darkTheme = darkTheme,
-                                        onToggleTheme = {
-                                            darkTheme = !darkTheme
-                                            prefs.setDarkTheme(darkTheme)
-                                        },
-                                        onOpenSettings = { showSettings = true },
-                                        onSelectSeries = { activeDrama = it }
-                                    )
-                                }
+                            Crossfade(targetState = currentMode, label = "mode_switch") { mode ->
+                                when (mode) {
+                                    AppMode.DRAMA -> {
+                                        DramaScreen(
+                                            api = api,
+                                            prefs = prefs,
+                                            state = dramaState,
+                                            darkTheme = darkTheme,
+                                            refreshVersion = historyRefreshTick,
+                                            onToggleTheme = onToggleTheme,
+                                            onOpenSettings = { showSettings = true },
+                                            onSelectSeries = { activeDrama = it }
+                                        )
+                                    }
 
-                                AppMode.LIVE_TV -> {
-                                    LiveTvScreen(
-                                        api = api,
-                                        state = liveState,
-                                        liveUrl = liveUrl,
-                                        darkTheme = darkTheme,
-                                        onToggleTheme = {
-                                            darkTheme = !darkTheme
-                                            prefs.setDarkTheme(darkTheme)
-                                        },
-                                        onOpenSettings = { showSettings = true },
-                                        onSaveLiveUrl = {
-                                            liveUrl = it
-                                            prefs.setLiveUrl(it)
-                                        },
-                                        onFullscreenChange = { liveFullscreen = it }
-                                    )
-                                }
+                                    AppMode.LIVE_TV -> {
+                                        LiveTvScreen(
+                                            api = api,
+                                            prefs = prefs,
+                                            state = liveState,
+                                            liveUrl = liveUrl,
+                                            darkTheme = darkTheme,
+                                            onToggleTheme = onToggleTheme,
+                                            onOpenSettings = { showSettings = true },
+                                            onSaveLiveUrl = { newUrl ->
+                                                liveUrl = newUrl
+                                                prefs.setLiveUrl(newUrl)
+                                                liveState.loadedLiveUrl = ""
+                                            },
+                                            onFullscreenChange = { liveFullscreen = it }
+                                        )
+                                    }
 
-                                AppMode.VOD -> {
-                                    VodScreen(
-                                        api = api,
-                                        state = vodState,
-                                        darkTheme = darkTheme,
-                                        onToggleTheme = {
-                                            darkTheme = !darkTheme
-                                            prefs.setDarkTheme(darkTheme)
-                                        },
-                                        onOpenSettings = { showSettings = true },
-                                        onSelectVod = { vod, siteKey ->
-                                            activeVod = vod to siteKey
-                                        }
-                                    )
+                                    AppMode.VOD -> {
+                                        VodScreen(
+                                            api = api,
+                                            prefs = prefs,
+                                            state = vodState,
+                                            darkTheme = darkTheme,
+                                            refreshVersion = historyRefreshTick,
+                                            onToggleTheme = onToggleTheme,
+                                            onOpenSettings = { showSettings = true },
+                                            onSelectVod = { vod, siteKey -> activeVod = vod to siteKey },
+                                            onResumeVod = { rec ->
+                                                val parts = rec.key.removePrefix("vod:").split(":", limit = 2)
+                                                val siteKey = rec.siteKey.ifEmpty { parts.getOrNull(0).orEmpty() }
+                                                val vodId = rec.vodId.ifEmpty { parts.getOrNull(1).orEmpty() }
+                                                if (vodId.isNotEmpty()) {
+                                                    activeVod = VodItem(
+                                                        siteKey = siteKey,
+                                                        id = vodId,
+                                                        title = rec.title,
+                                                        coverUrl = rec.coverUrl
+                                                    ) to siteKey
+                                                }
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -213,10 +247,10 @@ fun AppRoot(baseUrl: String) {
 }
 
 /**
- * 贴底满宽原生底部导航栏（B站 / 主流原生 App 标准上图标+下小字样式，不遮挡海报）。
+ * 原生底部三栏胶囊指示器导航栏（红果短剧 / 电视直播 / 影视点播）。
  *
- * @param currentMode 当前选中模式
- * @param onSelectMode 切换模式回调
+ * @param currentMode 当前选中的业务模式
+ * @param onSelectMode 切换业务模式回调
  */
 @Composable
 private fun NativeBottomNavBar(
@@ -228,84 +262,62 @@ private fun NativeBottomNavBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(ext.barBg)
-            .navigationBarsPadding()
     ) {
-        HorizontalDivider(thickness = 0.5.dp, color = ext.divider)
+        HorizontalDivider(color = ext.divider, thickness = 0.5.dp)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp),
+                .navigationBarsPadding()
+                .padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            BottomTabButton(
-                label = "短剧",
-                icon = Icons.Filled.PlayCircle,
-                selected = currentMode == AppMode.DRAMA,
-                onClick = { onSelectMode(AppMode.DRAMA) },
-                modifier = Modifier.weight(1f)
-            )
-            BottomTabButton(
-                label = "直播",
-                icon = Icons.Filled.LiveTv,
-                selected = currentMode == AppMode.LIVE_TV,
-                onClick = { onSelectMode(AppMode.LIVE_TV) },
-                modifier = Modifier.weight(1f)
-            )
-            BottomTabButton(
-                label = "影视",
-                icon = Icons.Filled.LocalMovies,
-                selected = currentMode == AppMode.VOD,
-                onClick = { onSelectMode(AppMode.VOD) },
-                modifier = Modifier.weight(1f)
-            )
+            AppMode.entries.forEach { mode ->
+                val selected = currentMode == mode
+                val icon = when (mode) {
+                    AppMode.DRAMA -> Icons.Default.PlayCircle
+                    AppMode.LIVE_TV -> Icons.Default.LiveTv
+                    AppMode.VOD -> Icons.Default.Movie
+                }
+                val label = when (mode) {
+                    AppMode.DRAMA -> "短剧"
+                    AppMode.LIVE_TV -> "直播"
+                    AppMode.VOD -> "影视"
+                }
+                val tint = if (selected) ext.accent else MaterialTheme.colorScheme.onSurfaceVariant
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onSelectMode(mode) }
+                        )
+                        .padding(vertical = 2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (selected) ext.softAccentBg else androidx.compose.ui.graphics.Color.Transparent
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = label,
+                            tint = tint,
+                            modifier = Modifier
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .size(21.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = label,
+                        fontSize = 11.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = tint
+                    )
+                }
+            }
         }
-    }
-}
-
-/**
- * 底部原生导航栏单项按钮。
- *
- * @param label 短标签文字
- * @param icon 图标矢量
- * @param selected 是否选中
- * @param onClick 点击回调
- * @param modifier 布局修饰符
- */
-@Composable
-private fun BottomTabButton(
-    label: String,
-    icon: ImageVector,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val ext = LocalAppColors.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val tint = if (selected) ext.accent else MaterialTheme.colorScheme.onSurfaceVariant
-
-    Column(
-        modifier = modifier
-            .fillMaxHeight()
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            ),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = tint,
-            modifier = Modifier.size(22.dp)
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = label,
-            fontSize = 11.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = tint
-        )
     }
 }

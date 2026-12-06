@@ -12,13 +12,14 @@ import com.mydramatv.android.data.VodItem
 import com.mydramatv.android.data.VodSite
 
 /**
- * 短剧页轻量状态容器：在底部 Tab 切换时保留已加载列表与滚动位置，避免重复请求浪费流量。
+ * 短剧页轻量状态容器：在底部 Tab 切换时保留已加载列表、热搜词与滚动位置，避免重复请求浪费流量。
  */
 class DramaTabState {
     var activeTab by mutableIntStateOf(0)
     var searchQuery by mutableStateOf("")
     var submittedQuery by mutableStateOf("")
     var items by mutableStateOf<List<DramaSeries>>(emptyList())
+    var hotWords by mutableStateOf<List<String>>(emptyList())
     var cursor by mutableStateOf("")
     var hasMore by mutableStateOf(false)
     var loadedKey by mutableStateOf("")
@@ -26,16 +27,17 @@ class DramaTabState {
 }
 
 /**
- * 电视直播页轻量状态容器：保留已解析的频道分组，切 Tab 秒开且离开页面仍即时断开视频流省流量。
+ * 电视直播页轻量状态容器：保留已解析的频道分组与频道搜索词，切 Tab 秒开且离开页面仍即时断流省流量。
  */
 class LiveTabState {
     var groups by mutableStateOf<List<LiveGroup>>(emptyList())
     var selectedGroupIdx by mutableIntStateOf(0)
     var loadedLiveUrl by mutableStateOf("")
+    var searchQuery by mutableStateOf("")
 }
 
 /**
- * 影视点播页轻量状态容器：保留当前站点、分类、搜索结果与滚动位置，切换 Tab 零延迟不重复联网。
+ * 影视点播页轻量状态容器：保留当前站点、分类分页进度、搜索结果与滚动位置，切换 Tab 零延迟不重复联网。
  */
 class VodTabState {
     var sites by mutableStateOf<List<VodSite>>(emptyList())
@@ -43,6 +45,8 @@ class VodTabState {
     var categories by mutableStateOf<List<VodCategory>>(emptyList())
     var activeCatId by mutableStateOf("")
     var items by mutableStateOf<List<VodItem>>(emptyList())
+    var catPage by mutableIntStateOf(1)
+    var catHasMore by mutableStateOf(false)
     var searchQuery by mutableStateOf("")
     var isSearching by mutableStateOf(false)
     var loadedHomeKey by mutableStateOf("")

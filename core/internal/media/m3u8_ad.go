@@ -175,9 +175,6 @@ func filterM3U8Ads(body string) (string, int) {
 	}
 	for _, s := range segments {
 		for _, tag := range s.tags {
-			if m3u8DiscontTagRe.MatchString(strings.TrimSpace(tag)) {
-				continue
-			}
 			out.WriteString(tag)
 			out.WriteByte('\n')
 		}
@@ -185,9 +182,6 @@ func filterM3U8Ads(body string) (string, int) {
 		out.WriteByte('\n')
 	}
 	for _, tag := range pending {
-		if m3u8DiscontTagRe.MatchString(strings.TrimSpace(tag)) {
-			continue
-		}
 		out.WriteString(tag)
 		out.WriteByte('\n')
 	}

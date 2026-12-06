@@ -23,7 +23,29 @@ import (
 // m3u8URIAttr 用于匹配 HLS 标签中的 URI="..." 属性（如 #EXT-X-KEY 加密密钥、#EXT-X-MAP 初始化分片等）。
 var m3u8URIAttr = regexp.MustCompile(`URI="([^"]+)"`)
 
-// mediaRoute 表示一条注册在本地媒体代理中的临时播放路由。
+const (
+	// maxProxyRoutes 限制本地回环代理同时保留的最大路由数，防止长时间刷剧累积内存。
+	maxProxyRoutes = 4
+	// proxyRouteTTL 单个代理路由的最长空闲保留时长。
+	proxyRouteTTL = 15 * time.Minute
+	// prefetchAhead 仅超前预取当前播放分片之后的 2 个分片（约 10~15 秒，不浪费流量、彻底防卡顿）。
+	prefetchAhead = 2
+	// maxSegCacheEntries 单个播放路由内存分片缓存最大条数上限。
+	maxSegCacheEntries = 3
+	// maxCachedSegBytes 单个分片允许缓存在内存中的最大字节数（10 MB），超大直链直接透传不缓存。
+	maxCachedSegBytes = 10 << 20
+)
+
+// cachedSegment 保存单个 HLS 预取分片的异步加载状态与明文载荷。
+type cachedSegment struct {
+	idx         int
+	done        chan struct{}
+	data        []byte
+	contentType string
+	err         error
+}
+
+// mediaRoute 表示一条注册在本地媒体代理中的临时播放路由，附带极轻量的 2 分片滑动窗口预取器。
 type mediaRoute struct {
 	id        string
 	sourceURL string
@@ -32,10 +54,166 @@ type mediaRoute struct {
 	plan      *media.CENCPlan
 	filterAds bool
 	createdAt time.Time
+
+	segMu    sync.Mutex
+	segOrder []string
+	segIndex map[string]int
+	segCache map[string]*cachedSegment
+}
+
+// clearCacheLocked 清空路由内缓存的分片字节，释放内存。
+func (rt *mediaRoute) clearCacheLocked() {
+	for k := range rt.segCache {
+		delete(rt.segCache, k)
+	}
+}
+
+// setPlaylistSegments 记录最近解析的 m3u8 分片顺序列表，供滑动窗口预取定位上一分片/下一分片。
+func (rt *mediaRoute) setPlaylistSegments(urls []string) {
+	if len(urls) == 0 {
+		return
+	}
+	idxMap := make(map[string]int, len(urls))
+	for i, u := range urls {
+		if _, exists := idxMap[u]; !exists {
+			idxMap[u] = i
+		}
+	}
+	rt.segMu.Lock()
+	rt.segOrder = urls
+	rt.segIndex = idxMap
+	rt.clearCacheLocked()
+	rt.segMu.Unlock()
+}
+
+// takeCachedSegment 查询并认领已启动预取的缓存分片（取走后从缓存移除，保持内存低水位）。
+func (rt *mediaRoute) takeCachedSegment(target string) (*cachedSegment, int, bool) {
+	rt.segMu.Lock()
+	defer rt.segMu.Unlock()
+	idx, hasIdx := rt.segIndex[target]
+	if !hasIdx {
+		idx = -1
+	}
+	ent, ok := rt.segCache[target]
+	if ok {
+		delete(rt.segCache, target)
+	}
+	return ent, idx, ok
+}
+
+// triggerPrefetch 以当前正在播放的分片索引为基准，淘汰已过期分片并后台预取紧邻的后 2 个分片。
+func (rt *mediaRoute) triggerPrefetch(curIdx int) {
+	if curIdx < 0 {
+		return
+	}
+	client := rt.client
+	if client == nil {
+		client = http.DefaultClient
+	}
+
+	rt.segMu.Lock()
+	if curIdx >= len(rt.segOrder) {
+		rt.segMu.Unlock()
+		return
+	}
+
+	// 清理已播过或快进跨过的旧缓存分片，严格控制内存中只保留紧邻的几个分片
+	for k, ent := range rt.segCache {
+		if ent.idx <= curIdx || ent.idx > curIdx+prefetchAhead {
+			delete(rt.segCache, k)
+		}
+	}
+
+	var toFetch []struct {
+		idx int
+		url string
+		ent *cachedSegment
+	}
+	for offset := 1; offset <= prefetchAhead; offset++ {
+		nextIdx := curIdx + offset
+		if nextIdx >= len(rt.segOrder) {
+			break
+		}
+		if len(rt.segCache) >= maxSegCacheEntries {
+			break
+		}
+		nextURL := rt.segOrder[nextIdx]
+		if _, exists := rt.segCache[nextURL]; exists {
+			continue
+		}
+		ent := &cachedSegment{
+			idx:  nextIdx,
+			done: make(chan struct{}),
+		}
+		rt.segCache[nextURL] = ent
+		toFetch = append(toFetch, struct {
+			idx int
+			url string
+			ent *cachedSegment
+		}{idx: nextIdx, url: nextURL, ent: ent})
+	}
+	rt.segMu.Unlock()
+
+	for _, job := range toFetch {
+		j := job
+		go func() {
+			defer close(j.ent.done)
+			ctx, cancel := context.WithTimeout(context.Background(), 14*time.Second)
+			defer cancel()
+
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, j.url, nil)
+			if err != nil {
+				j.ent.err = err
+				return
+			}
+			for k, v := range rt.headers {
+				req.Header.Set(k, v)
+			}
+			if req.Header.Get("User-Agent") == "" {
+				req.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+			}
+
+			resp, err := client.Do(req)
+			if err != nil {
+				j.ent.err = err
+				return
+			}
+			defer resp.Body.Close()
+
+			if resp.StatusCode != http.StatusOK {
+				j.ent.err = fmt.Errorf("prefetch status %d", resp.StatusCode)
+				return
+			}
+
+			br := bufio.NewReaderSize(resp.Body, 32<<10)
+			peek, _ := br.Peek(512)
+			if skip := detectFakeImageHeaderOffset(peek); skip > 0 {
+				_, _ = br.Discard(skip)
+				j.ent.contentType = "video/mp2t"
+			} else {
+				ct := resp.Header.Get("Content-Type")
+				if strings.HasPrefix(strings.ToLower(ct), "image/") {
+					ct = "video/mp2t"
+				}
+				j.ent.contentType = ct
+			}
+
+			raw, rerr := io.ReadAll(io.LimitReader(br, maxCachedSegBytes+1))
+			if rerr != nil {
+				j.ent.err = rerr
+				return
+			}
+			if len(raw) > maxCachedSegBytes {
+				j.ent.err = fmt.Errorf("segment too large for cache")
+				return
+			}
+			j.ent.data = raw
+		}()
+	}
 }
 
 // MediaProxy 管理本地回环媒体代理，支持红果 CENC 流式解密、TVBox m3u8 广告过滤、
-// 密钥/子分片后缀还原以及伪装图片 TS 切片兼容处理。
+// 容错 TLS 转发、伪装图片 TS 切片剥离以及 2 分片滑动窗口预取（消除卡顿与快进冻结）。
 type MediaProxy struct {
 	mu     sync.RWMutex
 	routes map[string]*mediaRoute
@@ -59,22 +237,17 @@ func randomRouteID() string {
 	return hex.EncodeToString(b[:])
 }
 
-const (
-	// maxProxyRoutes 限制本地回环代理同时保留的最大路由数，防止长时间刷剧累积内存。
-	maxProxyRoutes = 6
-	// proxyRouteTTL 单个代理路由的最长空闲保留时长。
-	proxyRouteTTL = 15 * time.Minute
-)
-
-// pruneLocked 在持有写锁的前提下淘汰超时路由，并将缓存路由总数严格限制在 maxProxyRoutes 以内。
+// pruneLocked 在持有写锁的前提下淘汰超时路由、清空旧路由预取缓存并限制总路由数。
 func (p *MediaProxy) pruneLocked() {
 	cutoff := time.Now().Add(-proxyRouteTTL)
 	for k, r := range p.routes {
 		if r.createdAt.Before(cutoff) {
+			r.segMu.Lock()
+			r.clearCacheLocked()
+			r.segMu.Unlock()
 			delete(p.routes, k)
 		}
 	}
-	// 若仍超过上限，持续移除最早创建的路由，确保内存始终保持低水位
 	for len(p.routes) >= maxProxyRoutes {
 		var oldestKey string
 		var oldestTime time.Time
@@ -87,7 +260,21 @@ func (p *MediaProxy) pruneLocked() {
 		if oldestKey == "" {
 			break
 		}
+		if old := p.routes[oldestKey]; old != nil {
+			old.segMu.Lock()
+			old.clearCacheLocked()
+			old.segMu.Unlock()
+		}
 		delete(p.routes, oldestKey)
+	}
+}
+
+// clearAllSegmentCachesLocked 切换新视频时立刻清空此前其他路由的分片缓存，确保内存始终极小。
+func (p *MediaProxy) clearAllSegmentCachesLocked() {
+	for _, r := range p.routes {
+		r.segMu.Lock()
+		r.clearCacheLocked()
+		r.segMu.Unlock()
 	}
 }
 
@@ -113,6 +300,7 @@ func (p *MediaProxy) RegisterCENC(ctx context.Context, client *http.Client, sour
 	}
 	id := randomRouteID()
 	p.mu.Lock()
+	p.clearAllSegmentCachesLocked()
 	p.pruneLocked()
 	p.routes[id] = &mediaRoute{
 		id:        id,
@@ -126,7 +314,7 @@ func (p *MediaProxy) RegisterCENC(ctx context.Context, client *http.Client, sour
 	return "/proxy/cenc/" + id + ".mp4", nil
 }
 
-// RegisterStream 注册一条通用媒体流代理路由，用于透传请求头并对点播 m3u8 列表执行去广告与分片路径重写。
+// RegisterStream 注册一条通用媒体流代理路由，用于透传请求头并对点播 m3u8 列表执行去广告、分片重写与预取加速。
 // 参数：
 //   - client: 上游拉流使用的 HTTP 客户端
 //   - sourceURL: 上游视频或 m3u8 播放列表地址
@@ -139,6 +327,7 @@ func (p *MediaProxy) RegisterStream(client *http.Client, sourceURL string, heade
 	id := randomRouteID()
 	ext := detectStreamExt(sourceURL, ".m3u8")
 	p.mu.Lock()
+	p.clearAllSegmentCachesLocked()
 	p.pruneLocked()
 	p.routes[id] = &mediaRoute{
 		id:        id,
@@ -147,6 +336,8 @@ func (p *MediaProxy) RegisterStream(client *http.Client, sourceURL string, heade
 		client:    client,
 		filterAds: filterAds,
 		createdAt: time.Now(),
+		segIndex:  make(map[string]int),
+		segCache:  make(map[string]*cachedSegment),
 	}
 	p.mu.Unlock()
 	return "/proxy/stream/" + id + "/index" + ext
@@ -200,6 +391,31 @@ func (p *MediaProxy) HandleStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// 命中 HLS 2-分片预取缓存时毫秒级直出（仅针对完整 GET 且无 Range 请求）
+	rngHeader := r.Header.Get("Range")
+	if r.Method == http.MethodGet && rngHeader == "" {
+		cached, curIdx, hit := rt.takeCachedSegment(target)
+		if curIdx >= 0 {
+			rt.triggerPrefetch(curIdx)
+		}
+		if hit && cached != nil {
+			select {
+			case <-cached.done:
+				if cached.err == nil && len(cached.data) > 0 {
+					if cached.contentType != "" {
+						w.Header().Set("Content-Type", cached.contentType)
+					}
+					w.Header().Set("Content-Length", fmt.Sprintf("%d", len(cached.data)))
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write(cached.data)
+					return
+				}
+			case <-r.Context().Done():
+				return
+			}
+		}
+	}
+
 	client := rt.client
 	if client == nil {
 		client = http.DefaultClient
@@ -216,8 +432,8 @@ func (p *MediaProxy) HandleStream(w http.ResponseWriter, r *http.Request) {
 	if upReq.Header.Get("User-Agent") == "" {
 		upReq.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
 	}
-	if rng := r.Header.Get("Range"); rng != "" {
-		upReq.Header.Set("Range", rng)
+	if rngHeader != "" {
+		upReq.Header.Set("Range", rngHeader)
 	}
 
 	resp, err := client.Do(upReq)
@@ -248,7 +464,10 @@ func (p *MediaProxy) HandleStream(w http.ResponseWriter, r *http.Request) {
 			text, _ = media.FilterM3U8Ads(text)
 		}
 		proxyPrefix := "/proxy/stream/" + id
-		rewritten := rewriteM3U8URLs(text, resp.Request.URL, proxyPrefix, len(rt.headers) > 0)
+		rewritten, segURLs := rewriteM3U8URLs(text, resp.Request.URL, proxyPrefix)
+		if len(segURLs) > 0 {
+			rt.setPlaylistSegments(segURLs)
+		}
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
@@ -294,11 +513,9 @@ func detectFakeImageHeaderOffset(head []byte) int {
 	if len(head) < 380 {
 		return 0
 	}
-	// 已经是标准 TS 包头，无需处理
 	if head[0] == 0x47 && head[188] == 0x47 {
 		return 0
 	}
-	// 仅在检测到伪 PNG/GIF/BMP 签名时才搜索真正的 TS 同步头，避免误伤 MP4/AAC/AES 密钥
 	isFakePNG := len(head) >= 8 && head[0] == 0x89 && head[1] == 'P' && head[2] == 'N' && head[3] == 'G'
 	isFakeGIF := len(head) >= 6 && head[0] == 'G' && head[1] == 'I' && head[2] == 'F'
 	if !isFakePNG && !isFakeGIF {
@@ -333,26 +550,25 @@ func detectStreamExt(rawURL, fallback string) string {
 	case ".m3u8", ".m3u", ".ts", ".m4s", ".mp4", ".aac", ".key", ".vtt":
 		return ext
 	case ".jpg", ".jpeg", ".png", ".webp", ".gif":
-		// 采集站常把 TS 切片后缀伪装成图片，统一映射回 .ts 方便 ExoPlayer 识别
 		return ".ts"
 	default:
 		return fallback
 	}
 }
 
-// rewriteM3U8URLs 重写 m3u8 内的所有地址：
-// - 二级子 m3u8、伪装图片后缀分片或需要自定义请求头的分片走本地代理（确保去广告、剥伪图头与带头鉴权）；
-// - 无鉴权要求的普通 .ts/.m4s/.mp4/.key 分片直接输出上游绝对 CDN 地址，交由 ExoPlayer OkHttp 连接池直拉，消除本地中转卡顿。
+// rewriteM3U8URLs 重写 m3u8 内的所有媒体分片、二级子播放列表以及 #EXT-X-KEY / #EXT-X-MAP 的 URI 属性，
+// 全部统一走本地 Go 容错代理并收集顺序媒体分片列表以启用 2-分片预取加速。
 // 参数：
 //   - body: 原始或已过滤广告的 m3u8 文本
 //   - baseURL: 当前 m3u8 的上游基准 URL（已包含重定向后的真实路径）
 //   - proxyPrefix: 本地代理路由前缀（如 "/proxy/stream/<id>"）
-//   - requireProxy: 是否因存在自定义请求头（Referer/Cookie 等）必须强制代理所有分片
 //
 // 返回值：
 //   - string: 重写完成后的 m3u8 文本
-func rewriteM3U8URLs(body string, baseURL *url.URL, proxyPrefix string, requireProxy bool) string {
-	rewriteOne := func(raw string, defaultExt string) string {
+//   - []string: 按播放顺序提取的上游绝对媒体分片 URL 列表
+func rewriteM3U8URLs(body string, baseURL *url.URL, proxyPrefix string) (string, []string) {
+	var segURLs []string
+	rewriteOne := func(raw string, defaultExt string, isSegment bool) string {
 		ref, err := url.Parse(strings.TrimSpace(raw))
 		if err != nil {
 			return raw
@@ -362,16 +578,10 @@ func rewriteM3U8URLs(body string, baseURL *url.URL, proxyPrefix string, requireP
 			return raw
 		}
 		absStr := abs.String()
-		rawExt := strings.ToLower(path.Ext(abs.Path))
-		isDisguisedImg := rawExt == ".jpg" || rawExt == ".jpeg" || rawExt == ".png" || rawExt == ".webp" || rawExt == ".gif"
 		ext := detectStreamExt(absStr, defaultExt)
-		isSubPlaylist := ext == ".m3u8" || ext == ".m3u"
-
-		// 仅对子列表、伪图切片或需要透传鉴权头的资源走本地代理；普通 TS/KEY 直连 CDN 提速
-		if !requireProxy && !isSubPlaylist && !isDisguisedImg {
-			return absStr
+		if isSegment && ext != ".m3u8" && ext != ".m3u" {
+			segURLs = append(segURLs, absStr)
 		}
-
 		enc := base64.RawURLEncoding.EncodeToString([]byte(absStr))
 		return proxyPrefix + "/seg" + ext + "?u=" + enc
 	}
@@ -392,15 +602,15 @@ func rewriteM3U8URLs(body string, baseURL *url.URL, proxyPrefix string, requireP
 				}
 				line = m3u8URIAttr.ReplaceAllStringFunc(line, func(m string) string {
 					inner := m[5 : len(m)-1]
-					return `URI="` + rewriteOne(inner, defExt) + `"`
+					return `URI="` + rewriteOne(inner, defExt, false) + `"`
 				})
 			}
 			out.WriteString(line)
 			out.WriteByte('\n')
 		default:
-			out.WriteString(rewriteOne(trimmed, ".ts"))
+			out.WriteString(rewriteOne(trimmed, ".ts", true))
 			out.WriteByte('\n')
 		}
 	}
-	return out.String()
+	return out.String(), segURLs
 }

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -26,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Fullscreen
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -59,20 +62,16 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.mydramatv.android.data.*
 import com.mydramatv.android.ui.components.ElegantPillChip
-import com.mydramatv.android.ui.drama.ThinDraggableSeekBar
-import com.mydramatv.android.ui.drama.formatDurationMs
+import com.mydramatv.android.ui.components.ThinDraggableSeekBar
+import com.mydramatv.android.ui.components.buildPlaybackExoPlayer
+import com.mydramatv.android.ui.components.formatDurationMs
 import com.mydramatv.android.ui.theme.LocalAppColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import okhttp3.OkHttpClient
-import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
@@ -84,14 +83,14 @@ private enum class PlayerDragMode {
 
 /**
  * 哔哩哔哩 / 爱奇艺风格一站式影视播放详情页：
- * - 点击海报直达播放页（彻底取消多余的中间弹窗抽屉），自动续播上次观看集数；
- * - 顶部 16:9 宽屏播放窗 + 下半屏影片信息、可展开简介、多线路一键秒切、4 列选集网格；
- * - 全套主流视频手势：单击显隐清爽控制栏（3秒自动隐藏）、双击暂停/播放、长按 2.0x 快进松手恢复、
- *   横向滑动精准拖进度、左半屏上下滑调亮度、右半屏上下滑调音量；
- * - 旋转横屏全屏无闪烁，支持右侧抽屉不中断画面直接选集与切换线路。
+ * - 极速抗卡顿与快进秒切（CLOSEST_SYNC 关键帧吸附 + 1 秒快续播 + Go 2分片预取容错代理）；
+ * - 真正的秒级断点续播：退出后再次打开自动回到上次播放的那一秒；
+ * - 某条线路失效时自动顺延尝试下一条可用线路，免去手动退回重试；
+ * - 零延迟单击显隐控制栏（居中一键暂停/播放）、长按 2.0x 快进、左右滑精准拖进度、左亮右音且退出自动还原亮度；
+ * - 支持适应/铺满画面比例切换、选集正序/倒序一键切换、横屏全屏右侧半透明抽屉选集换线。
  *
  * @param api 本地 Go 核心 API 客户端
- * @param prefs 本地偏好设置管理器（读写续播进度）
+ * @param prefs 本地偏好设置管理器（读写秒级续播进度）
  * @param initialVod 从片库或搜索结果点击传入的影片条目
  * @param fallbackSiteKey 备用站点 Key（当 initialVod.siteKey 为空时使用）
  * @param onBack 返回片库列表回调
@@ -112,7 +111,9 @@ fun VodPlayerScreen(
 
     val siteKey = initialVod.siteKey.ifEmpty { fallbackSiteKey }
     val historyKey = "vod:${siteKey}:${initialVod.id}"
-    val savedIndex = remember(historyKey) { prefs.getWatchProgress(historyKey)?.episodeIndex ?: 0 }
+    val savedRecord = remember(historyKey) { prefs.getWatchProgress(historyKey) }
+    val savedIndex = savedRecord?.episodeIndex ?: 0
+    val savedPositionMs = savedRecord?.positionMs ?: 0L
 
     var vodDetail by remember(historyKey) { mutableStateOf<VodDetail?>(null) }
     var detailLoading by remember(historyKey) { mutableStateOf(true) }
@@ -120,9 +121,12 @@ fun VodPlayerScreen(
 
     var activeRouteIdx by remember(historyKey) { mutableIntStateOf(0) }
     var currentEpIdx by remember(historyKey) { mutableIntStateOf(savedIndex) }
+    var appliedInitialSeek by remember(historyKey) { mutableStateOf(false) }
     var introExpanded by remember(historyKey) { mutableStateOf(false) }
+    var descSort by remember(historyKey) { mutableStateOf(false) }
+    var fillScreen by remember(historyKey) { mutableStateOf(false) }
 
-    // 播放器控制与手势 UI 状态
+    // 播放器控制与手势状态
     var isLandscape by remember { mutableStateOf(false) }
     var showControls by remember { mutableStateOf(true) }
     var controlsTouchTick by remember { mutableIntStateOf(0) }
@@ -130,6 +134,7 @@ fun VodPlayerScreen(
 
     var videoLoading by remember { mutableStateOf(true) }
     var playError by remember { mutableStateOf("") }
+    var routeSwitchNotice by remember { mutableStateOf("") }
     var isPlaying by remember { mutableStateOf(false) }
     var normalSpeed by remember { mutableFloatStateOf(1.0f) }
     var isLongPressFast by remember { mutableStateOf(false) }
@@ -147,6 +152,7 @@ fun VodPlayerScreen(
 
     var fallbackUrl by remember { mutableStateOf("") }
     var usedFallback by remember { mutableStateOf(false) }
+    val failedRoutesInSession = remember(historyKey) { mutableSetOf<Int>() }
     val prefetchedUrls = remember(historyKey) { mutableMapOf<String, Pair<String, String>>() }
 
     /**
@@ -175,7 +181,6 @@ fun VodPlayerScreen(
         }
     }
 
-    // 侧滑返回拦截：先关全屏抽屉 -> 再退横屏全屏 -> 最后返回片库
     BackHandler {
         when {
             showFullDrawer -> showFullDrawer = false
@@ -184,7 +189,6 @@ fun VodPlayerScreen(
         }
     }
 
-    // 拉取完整影片详情与全部播放线路
     LaunchedEffect(historyKey) {
         detailLoading = true
         detailError = ""
@@ -204,31 +208,44 @@ fun VodPlayerScreen(
     }
 
     val exoPlayer = remember(context) {
-        // 抗卡顿兼顾省流量流控 + OkHttp HTTP/2 连接池
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(12_000, 30_000, 2_000, 4_500)
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
-        val okClient = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .retryOnConnectionFailure(true)
-            .build()
-        val httpFactory = OkHttpDataSource.Factory(okClient)
-            .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
-        ExoPlayer.Builder(context)
-            .setLoadControl(loadControl)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
-            .build()
-            .apply { playWhenReady = true }
+        buildPlaybackExoPlayer(
+            context = context,
+            minBufferMs = 15_000,
+            maxBufferMs = 35_000,
+            startBufferMs = 600,
+            rebufferMs = 1_000,
+            seekClosestSync = true
+        )
     }
 
     val routes = vodDetail?.routes.orEmpty()
     val activeRoute = routes.getOrNull(activeRouteIdx)
     val episodes = activeRoute?.episodes.orEmpty()
     val displayVod = vodDetail?.vod ?: initialVod
+
+    /**
+     * 持久化当前集数和秒级播放进度。
+     */
+    fun persistProgress() {
+        val rt = routes.getOrNull(activeRouteIdx)
+        val ep = rt?.episodes?.getOrNull(currentEpIdx)
+        val epTitle = ep?.name?.ifEmpty { "第${currentEpIdx + 1}集" }
+            ?: if (episodes.isNotEmpty()) "第${currentEpIdx + 1}集" else ""
+        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val dur = exoPlayer.duration.coerceAtLeast(0L)
+        prefs.saveWatchProgress(
+            key = historyKey,
+            title = displayVod.title,
+            episodeIndex = currentEpIdx,
+            episodeTitle = epTitle,
+            positionMs = pos,
+            durationMs = dur,
+            coverUrl = displayVod.coverUrl,
+            type = "vod",
+            siteKey = siteKey,
+            vodId = initialVod.id
+        )
+    }
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
@@ -246,7 +263,10 @@ fun VodPlayerScreen(
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
-                if (playing) videoLoading = false
+                if (playing) {
+                    videoLoading = false
+                    routeSwitchNotice = ""
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -260,26 +280,46 @@ fun VodPlayerScreen(
                     exoPlayer.prepare()
                     exoPlayer.playWhenReady = true
                 } else {
-                    videoLoading = false
-                    val detailMsg = error.cause?.localizedMessage ?: error.localizedMessage ?: "未知错误"
-                    playError = "当前线路播放失败（可点下方直接换其他线路）：$detailMsg"
+                    failedRoutesInSession.add(activeRouteIdx)
+                    val nextRoute = routes.indices.firstOrNull { idx ->
+                        idx != activeRouteIdx &&
+                            !failedRoutesInSession.contains(idx) &&
+                            routes[idx].episodes.isNotEmpty()
+                    }
+                    if (nextRoute != null) {
+                        val nextFlag = routes[nextRoute].flag
+                        routeSwitchNotice = "原线路失效，已自动切换：$nextFlag"
+                        activeRouteIdx = nextRoute
+                        val maxIdx = (routes[nextRoute].episodes.size - 1).coerceAtLeast(0)
+                        currentEpIdx = currentEpIdx.coerceIn(0, maxIdx)
+                    } else {
+                        videoLoading = false
+                        val detailMsg = error.cause?.localizedMessage ?: error.localizedMessage ?: "未知错误"
+                        playError = "当前线路播放失败（可点下方切换其他线路）：$detailMsg"
+                    }
                 }
             }
         }
         exoPlayer.addListener(listener)
         onDispose {
+            persistProgress()
             exoPlayer.removeListener(listener)
             exoPlayer.release()
             val act = context as? Activity
             act?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             act?.window?.let { win ->
+                // 退出播放页自动恢复系统亮度接管，避免把全局页面弄暗
+                val lp = win.attributes
+                lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                win.attributes = lp
                 WindowCompat.getInsetsController(win, view).show(WindowInsetsCompat.Type.systemBars())
             }
         }
     }
 
-    // 定时同步播放进度（低频 300ms）
+    // 定时同步播放进度并每 3 秒保存一次秒级续播位置
     LaunchedEffect(exoPlayer) {
+        var tick = 0
         while (true) {
             if (!isDraggingBar && dragMode != PlayerDragMode.SEEK) {
                 val dur = exoPlayer.duration
@@ -287,11 +327,15 @@ fun VodPlayerScreen(
                 if (dur > 0L) durationMs = dur
                 if (pos >= 0L) currentPosMs = pos
             }
+            tick++
+            if (tick % 10 == 0 && exoPlayer.isPlaying) {
+                persistProgress()
+            }
             delay(300)
         }
     }
 
-    // 控制栏 3.5 秒无操作自动淡出
+    // 控制栏 3.5 秒无操作自动隐藏
     LaunchedEffect(showControls, controlsTouchTick, isPlaying, isDraggingBar) {
         if (showControls && isPlaying && !isDraggingBar) {
             delay(3_500)
@@ -299,19 +343,37 @@ fun VodPlayerScreen(
         }
     }
 
-    // 解析并播放当前选中线路与分集的挂起 Lambda（Kotlin 不允许局部 suspend fun）
     val playCurrentEpisode: suspend () -> Unit = {
         val rt = routes.getOrNull(activeRouteIdx)
         val ep = rt?.episodes?.getOrNull(currentEpIdx)
         if (rt != null && ep != null) {
             val epTitle = ep.name.ifEmpty { "第${currentEpIdx + 1}集" }
-            prefs.saveWatchProgress(historyKey, displayVod.title, currentEpIdx, epTitle)
+            val startSeekMs = if (!appliedInitialSeek && currentEpIdx == savedIndex && savedPositionMs > 3_000L) {
+                appliedInitialSeek = true
+                savedPositionMs
+            } else {
+                appliedInitialSeek = true
+                0L
+            }
+
+            prefs.saveWatchProgress(
+                key = historyKey,
+                title = displayVod.title,
+                episodeIndex = currentEpIdx,
+                episodeTitle = epTitle,
+                positionMs = startSeekMs,
+                durationMs = 0L,
+                coverUrl = displayVod.coverUrl,
+                type = "vod",
+                siteKey = siteKey,
+                vodId = initialVod.id
+            )
 
             videoLoading = true
             playError = ""
             fallbackUrl = ""
             usedFallback = false
-            currentPosMs = 0L
+            currentPosMs = startSeekMs
             durationMs = 0L
             exoPlayer.stop()
 
@@ -325,6 +387,9 @@ fun VodPlayerScreen(
                 fallbackUrl = if (rawFallback != primaryUrl) rawFallback else ""
                 exoPlayer.setMediaItem(MediaItem.fromUri(primaryUrl))
                 exoPlayer.playbackParameters = PlaybackParameters(normalSpeed)
+                if (startSeekMs > 0L) {
+                    exoPlayer.seekTo(startSeekMs)
+                }
                 exoPlayer.prepare()
                 exoPlayer.playWhenReady = true
             }.onFailure { err ->
@@ -334,7 +399,6 @@ fun VodPlayerScreen(
         }
     }
 
-    // 线路或集数变化时自动起播，并在看至 65% 或最后 25 秒时静默预解析下一集
     LaunchedEffect(vodDetail, activeRouteIdx, currentEpIdx) {
         if (routes.isEmpty() || episodes.isEmpty()) return@LaunchedEffect
         playCurrentEpisode()
@@ -361,14 +425,13 @@ fun VodPlayerScreen(
 
     val currentEpTitle = episodes.getOrNull(currentEpIdx)?.name.orEmpty()
         .ifEmpty { if (episodes.isNotEmpty()) "第${currentEpIdx + 1}集" else "" }
+    val latestDurationMs by rememberUpdatedState(durationMs)
 
-    // 单根 Column 布局：横竖屏切换不销毁 PlayerView，零黑屏闪烁
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(if (isLandscape) Color.Black else MaterialTheme.colorScheme.background)
     ) {
-        // 竖屏模式顶部状态栏黑色垫底
         if (!isLandscape) {
             Box(
                 modifier = Modifier
@@ -378,7 +441,7 @@ fun VodPlayerScreen(
             )
         }
 
-        // 顶部 16:9 宽屏 / 横屏满屏播放器容器（带全套 B站/爱奇艺手势）
+        // 顶部 16:9 / 横屏全屏播放器容器
         Box(
             modifier = (if (isLandscape) {
                 Modifier
@@ -395,6 +458,7 @@ fun VodPlayerScreen(
                     if (sz.height > 0) playerHeightPx = sz.height
                 }
                 .pointerInput(Unit) {
+                    // 去除 onDoubleTap 300ms 等待，单击即刻响应显隐控制栏
                     detectTapGestures(
                         onTap = {
                             if (showFullDrawer) {
@@ -403,15 +467,6 @@ fun VodPlayerScreen(
                                 showControls = !showControls
                                 controlsTouchTick++
                             }
-                        },
-                        onDoubleTap = {
-                            if (exoPlayer.isPlaying) {
-                                exoPlayer.pause()
-                            } else {
-                                exoPlayer.play()
-                            }
-                            showControls = true
-                            controlsTouchTick++
                         },
                         onLongPress = {
                             isLongPressFast = true
@@ -426,7 +481,7 @@ fun VodPlayerScreen(
                         }
                     )
                 }
-                .pointerInput(durationMs) {
+                .pointerInput(Unit) {
                     var startPosMs = 0L
                     var totalDx = 0f
                     var totalDy = 0f
@@ -468,14 +523,14 @@ fun VodPlayerScreen(
 
                             when (dragMode) {
                                 PlayerDragMode.SEEK -> {
-                                    if (durationMs > 0L) {
-                                        // 整屏宽对应 ±90 秒精准拖进度（长片拖着刚刚好）
+                                    val dur = latestDurationMs
+                                    if (dur > 0L) {
                                         val deltaMs = ((totalDx / playerWidthPx.toFloat()) * 90_000f).toLong()
-                                        val target = (startPosMs + deltaMs).coerceIn(0L, durationMs)
+                                        val target = (startPosMs + deltaMs).coerceIn(0L, dur)
                                         dragPreviewMs = target
                                         val sign = if (deltaMs >= 0L) "+" else "-"
-                                        gestureHudText = "${formatDurationMs(target)} / ${formatDurationMs(durationMs)} (${sign}${abs(deltaMs) / 1000}s)"
-                                        gestureHudProgress = target.toFloat() / durationMs.toFloat()
+                                        gestureHudText = "${formatDurationMs(target)} / ${formatDurationMs(dur)} (${sign}${abs(deltaMs) / 1000}s)"
+                                        gestureHudProgress = target.toFloat() / dur.toFloat()
                                     }
                                 }
                                 PlayerDragMode.BRIGHTNESS -> {
@@ -506,7 +561,7 @@ fun VodPlayerScreen(
                             }
                         },
                         onDragEnd = {
-                            if (dragMode == PlayerDragMode.SEEK && durationMs > 0L) {
+                            if (dragMode == PlayerDragMode.SEEK && latestDurationMs > 0L) {
                                 currentPosMs = dragPreviewMs
                                 exoPlayer.seekTo(dragPreviewMs)
                             }
@@ -528,10 +583,21 @@ fun VodPlayerScreen(
                         player = exoPlayer
                         useController = false
                         keepScreenOn = true
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                         layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
+                    }
+                },
+                update = { pv ->
+                    val targetResize = if (fillScreen) {
+                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    } else {
+                        AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                    if (pv.resizeMode != targetResize) {
+                        pv.resizeMode = targetResize
                     }
                 },
                 modifier = Modifier.fillMaxSize()
@@ -559,7 +625,21 @@ fun VodPlayerScreen(
                 }
             }
 
-            // 手势调节居中浮层（进度 / 亮度 / 音量）
+            // 自动切线路轻提示胶囊
+            if (routeSwitchNotice.isNotEmpty() && !isLongPressFast) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 42.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.Black.copy(alpha = 0.68f))
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                ) {
+                    Text(routeSwitchNotice, color = Color.White, fontSize = 11.5.sp)
+                }
+            }
+
+            // 手势调节居中浮层
             androidx.compose.animation.AnimatedVisibility(
                 visible = dragMode != PlayerDragMode.NONE && gestureHudText.isNotEmpty(),
                 enter = fadeIn(),
@@ -603,7 +683,7 @@ fun VodPlayerScreen(
                 }
             }
 
-            // 清爽自定义顶/底控制栏（单击显隐，3.5 秒自动隐藏）
+            // 清爽自定义顶/底控制栏 + 居中一键暂停/继续按钮
             androidx.compose.animation.AnimatedVisibility(
                 visible = showControls && dragMode == PlayerDragMode.NONE,
                 enter = fadeIn(),
@@ -611,7 +691,6 @@ fun VodPlayerScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    // 顶部返回 + 剧名 + 倍速 + 全屏选集入口
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -653,6 +732,16 @@ fun VodPlayerScreen(
                         }
                         TextButton(
                             onClick = {
+                                fillScreen = !fillScreen
+                                controlsTouchTick++
+                            }
+                        ) {
+                            Icon(Icons.Default.AspectRatio, contentDescription = "画面比例", tint = Color.White, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text(if (fillScreen) "铺满" else "适应", color = Color.White, fontSize = 11.5.sp)
+                        }
+                        TextButton(
+                            onClick = {
                                 normalSpeed = when (normalSpeed) {
                                     1.0f -> 1.25f
                                     1.25f -> 1.5f
@@ -665,7 +754,7 @@ fun VodPlayerScreen(
                         ) {
                             Icon(Icons.Default.Speed, contentDescription = "倍速", tint = Color.White, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(3.dp))
-                            Text("${normalSpeed}x", color = Color.White, fontSize = 12.sp)
+                            Text("${normalSpeed}x", color = Color.White, fontSize = 11.5.sp)
                         }
                         if (isLandscape && episodes.isNotEmpty()) {
                             TextButton(
@@ -676,12 +765,35 @@ fun VodPlayerScreen(
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.List, contentDescription = "选集换源", tint = Color.White, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(3.dp))
-                                Text("选集/线路", color = Color.White, fontSize = 12.sp)
+                                Text("选集", color = Color.White, fontSize = 11.5.sp)
                             }
                         }
                     }
 
-                    // 底部播放/暂停 + 下一集 + 时间进度条 + 全屏切换
+                    // 居中圆形播放/暂停快捷按钮（未加载转圈时显示，触感比双击更直觉迅速）
+                    if (!videoLoading && !detailLoading && playError.isEmpty() && detailError.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(52.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.45f))
+                                .clickable {
+                                    if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                                    controlsTouchTick++
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = "播放或暂停",
+                                tint = Color.White,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+                    }
+
+                    // 底部播控条
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -691,7 +803,7 @@ fun VodPlayerScreen(
                                     listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))
                                 )
                             )
-                            .padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 4.dp),
+                            .padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
@@ -757,7 +869,6 @@ fun VodPlayerScreen(
                 }
             }
 
-            // 居中加载转圈
             if ((videoLoading || detailLoading) && playError.isEmpty() && detailError.isEmpty()) {
                 CircularProgressIndicator(
                     modifier = Modifier
@@ -768,7 +879,6 @@ fun VodPlayerScreen(
                 )
             }
 
-            // 播放失败浮卡
             if (playError.isNotEmpty() || detailError.isNotEmpty()) {
                 Card(
                     modifier = Modifier
@@ -876,7 +986,7 @@ fun VodPlayerScreen(
             }
         }
 
-        // B站播放页下半屏（竖屏模式：影片信息 + 一键换线路 + 直接选集网格）
+        // B站播放页下半屏
         if (!isLandscape) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -897,8 +1007,24 @@ fun VodPlayerScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        if (savedPositionMs > 3_000L && currentEpIdx == savedIndex) {
+                            Spacer(Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(ext.softAccentBg)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "已续播 ${formatDurationMs(savedPositionMs)}",
+                                    color = ext.accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
                         if (currentEpIdx + 1 < episodes.size) {
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(6.dp))
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(14.dp))
@@ -935,7 +1061,6 @@ fun VodPlayerScreen(
                         )
                     }
 
-                    // 多线路直接秒切（某线路慢或卡，直接点这里无缝换源）
                     if (routes.isNotEmpty()) {
                         Spacer(Modifier.height(10.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -967,7 +1092,6 @@ fun VodPlayerScreen(
 
             HorizontalDivider(thickness = 0.5.dp, color = ext.divider)
 
-            // 下半屏直接选集网格
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier
@@ -990,12 +1114,32 @@ fun VodPlayerScreen(
                         if (episodes.isNotEmpty()) {
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "共 ${episodes.size} 集 · 左右滑调进度 · 左右屏上下滑调亮度音量",
-                                fontSize = 11.sp,
+                                text = "共 ${episodes.size} 集",
+                                fontSize = 12.sp,
                                 color = ext.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                modifier = Modifier.weight(1f)
                             )
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(ext.inputBg)
+                                    .clickable { descSort = !descSort }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SwapVert,
+                                    contentDescription = "切换正倒序",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    text = if (descSort) "倒序" else "正序",
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                     Spacer(Modifier.height(10.dp))
@@ -1015,6 +1159,9 @@ fun VodPlayerScreen(
                             }
                         }
                         else -> {
+                            val displayIndices = remember(episodes.size, descSort) {
+                                if (descSort) (episodes.lastIndex downTo 0).toList() else episodes.indices.toList()
+                            }
                             LazyVerticalGrid(
                                 columns = GridCells.Fixed(4),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1022,19 +1169,20 @@ fun VodPlayerScreen(
                                 contentPadding = PaddingValues(bottom = 16.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                itemsIndexed(episodes) { idx, ep ->
-                                    val selected = idx == currentEpIdx
+                                itemsIndexed(displayIndices) { _, epIdx ->
+                                    val ep = episodes[epIdx]
+                                    val selected = epIdx == currentEpIdx
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(8.dp))
                                             .background(if (selected) ext.softAccentBg else ext.inputBg)
-                                            .clickable { currentEpIdx = idx }
+                                            .clickable { currentEpIdx = epIdx }
                                             .padding(vertical = 10.dp, horizontal = 4.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            text = ep.name.ifEmpty { "第${idx + 1}集" },
+                                            text = ep.name.ifEmpty { "第${epIdx + 1}集" },
                                             color = if (selected) ext.accent else MaterialTheme.colorScheme.onSurface,
                                             fontSize = 12.sp,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,

@@ -6,18 +6,24 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 单条轻量观看续播记录（仅保存剧目标识、标题与上次看到的集数，不建数据库、占用极低）。
+ * 单条轻量观看续播记录（仅保存在本地 SharedPreferences，保存集数与秒级播放进度，不建数据库、占用极低）。
  */
 data class WatchRecord(
     val key: String,
-    val title: String,
-    val episodeIndex: Int,
-    val episodeTitle: String,
-    val updatedAt: Long
+    val type: String = "",
+    val siteKey: String = "",
+    val vodId: String = "",
+    val title: String = "",
+    val coverUrl: String = "",
+    val episodeIndex: Int = 0,
+    val episodeTitle: String = "",
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val updatedAt: Long = 0L
 )
 
 /**
- * 本地偏好设置管理器，仅在本机 SharedPreferences 保存用户的主题、直播源、影视订阅与最近 20 条续播记忆。
+ * 本地偏好设置管理器，仅在本机 SharedPreferences 保存用户的主题、直播源、收藏频道、影视订阅与最近 20 条秒级续播记忆。
  *
  * @param context Android 应用上下文
  */
@@ -30,7 +36,8 @@ class LocalPrefs(context: Context) {
         private const val KEY_DARK_THEME = "dark_theme_v2"
         private const val KEY_LIVE_URL = "live_m3u_url"
         private const val KEY_VOD_SUB_URL = "vod_sub_url"
-        private const val KEY_WATCH_HISTORY = "watch_history_v1"
+        private const val KEY_WATCH_HISTORY = "watch_history_v2"
+        private const val KEY_LIVE_FAVORITES = "live_favorites_v1"
         private const val MAX_HISTORY_ITEMS = 20
 
         /**
@@ -44,7 +51,7 @@ class LocalPrefs(context: Context) {
     }
 
     /**
-     * 读取用户是否启用深色夜间主题（默认清爽浅色日间模式，贴近主流视频 App 舒适观感）。
+     * 读取用户是否启用深色夜间主题（默认清爽浅色日间模式）。
      *
      * @return true 表示深色夜间主题，false 表示清爽浅色主题
      */
@@ -92,23 +99,74 @@ class LocalPrefs(context: Context) {
     }
 
     /**
-     * 保存一条剧集/影片续播记录，自动去重并仅保留最近 20 条（控制在几 KB 内，无内存负担）。
+     * 读取已收藏置顶的电视频道名集合。
+     *
+     * @return 收藏频道名集合
+     */
+    fun getLiveFavorites(): Set<String> =
+        prefs.getStringSet(KEY_LIVE_FAVORITES, emptySet())?.toSet() ?: emptySet()
+
+    /**
+     * 切换某个电视频道的收藏状态并返回最新收藏集合。
+     *
+     * @param channelName 频道名称
+     * @return 更新后的收藏频道集合
+     */
+    fun toggleLiveFavorite(channelName: String): Set<String> {
+        val next = getLiveFavorites().toMutableSet()
+        if (!next.add(channelName)) {
+            next.remove(channelName)
+        }
+        prefs.edit().putStringSet(KEY_LIVE_FAVORITES, next).apply()
+        return next
+    }
+
+    /**
+     * 保存一条包含集数与秒级播放位置的剧集/影片续播记录，自动去重并最多保留最近 20 条。
      *
      * @param key 剧目唯一标识（如 hg:<id> 或 vod:<siteKey>:<id>）
      * @param title 剧目名称
      * @param episodeIndex 当前观看到的分集索引（从 0 开始）
      * @param episodeTitle 当前分集标题
+     * @param positionMs 当前播放进度毫秒数
+     * @param durationMs 当前集总时长毫秒数
+     * @param coverUrl 可选封面图地址
+     * @param type 剧目类型标识（"hg" 或 "vod"）
+     * @param siteKey 影视站点 Key（仅 vod 需要）
+     * @param vodId 影视影片 ID（仅 vod 需要）
      */
-    fun saveWatchProgress(key: String, title: String, episodeIndex: Int, episodeTitle: String) {
+    fun saveWatchProgress(
+        key: String,
+        title: String,
+        episodeIndex: Int,
+        episodeTitle: String,
+        positionMs: Long = 0L,
+        durationMs: Long = 0L,
+        coverUrl: String = "",
+        type: String = if (key.startsWith("hg:")) "hg" else "vod",
+        siteKey: String = "",
+        vodId: String = ""
+    ) {
         if (key.isBlank()) return
+        val existing = getWatchProgress(key)
+        val finalCover = coverUrl.ifEmpty { existing?.coverUrl.orEmpty() }
+        val finalSiteKey = siteKey.ifEmpty { existing?.siteKey.orEmpty() }
+        val finalVodId = vodId.ifEmpty { existing?.vodId.orEmpty() }
+
         val current = getRecentHistory().filterNot { it.key == key }.toMutableList()
         current.add(
             0,
             WatchRecord(
                 key = key,
+                type = type,
+                siteKey = finalSiteKey,
+                vodId = finalVodId,
                 title = title,
+                coverUrl = finalCover,
                 episodeIndex = episodeIndex.coerceAtLeast(0),
                 episodeTitle = episodeTitle,
+                positionMs = positionMs.coerceAtLeast(0L),
+                durationMs = durationMs.coerceAtLeast(0L),
                 updatedAt = System.currentTimeMillis()
             )
         )
@@ -118,9 +176,15 @@ class LocalPrefs(context: Context) {
             arr.put(
                 JSONObject().apply {
                     put("key", rec.key)
+                    put("type", rec.type)
+                    put("siteKey", rec.siteKey)
+                    put("vodId", rec.vodId)
                     put("title", rec.title)
+                    put("coverUrl", rec.coverUrl)
                     put("episodeIndex", rec.episodeIndex)
                     put("episodeTitle", rec.episodeTitle)
+                    put("positionMs", rec.positionMs)
+                    put("durationMs", rec.durationMs)
                     put("updatedAt", rec.updatedAt)
                 }
             )
@@ -129,7 +193,7 @@ class LocalPrefs(context: Context) {
     }
 
     /**
-     * 查询某部剧集/影片的上次观看进度。
+     * 查询某部剧集/影片的上次观看进度（含秒级位置）。
      *
      * @param key 剧目唯一标识
      * @return 匹配到的续播记录，未看过则返回 null
@@ -140,11 +204,12 @@ class LocalPrefs(context: Context) {
     }
 
     /**
-     * 读取本机最近保存的全部观看续播记录（按最近观看倒序，最多 20 条）。
+     * 读取本机最近保存的观看续播记录（支持按 "hg" / "vod" 过滤，按最近观看倒序）。
      *
+     * @param typeFilter 可选类型过滤（"hg" 或 "vod"，null 表示全部）
      * @return 续播记录列表
      */
-    fun getRecentHistory(): List<WatchRecord> {
+    fun getRecentHistory(typeFilter: String? = null): List<WatchRecord> {
         val raw = prefs.getString(KEY_WATCH_HISTORY, "") ?: ""
         if (raw.isBlank()) return emptyList()
         return runCatching {
@@ -153,13 +218,20 @@ class LocalPrefs(context: Context) {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val key = obj.optString("key")
-                if (key.isNotEmpty()) {
+                val type = obj.optString("type", if (key.startsWith("hg:")) "hg" else "vod")
+                if (key.isNotEmpty() && (typeFilter == null || type == typeFilter)) {
                     list.add(
                         WatchRecord(
                             key = key,
+                            type = type,
+                            siteKey = obj.optString("siteKey"),
+                            vodId = obj.optString("vodId"),
                             title = obj.optString("title"),
+                            coverUrl = obj.optString("coverUrl"),
                             episodeIndex = obj.optInt("episodeIndex", 0),
                             episodeTitle = obj.optString("episodeTitle"),
+                            positionMs = obj.optLong("positionMs", 0L),
+                            durationMs = obj.optLong("durationMs", 0L),
                             updatedAt = obj.optLong("updatedAt", 0L)
                         )
                     )

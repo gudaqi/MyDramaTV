@@ -1,18 +1,31 @@
 package com.mydramatv.android.ui.settings
 
+import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Brightness6
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mydramatv.android.data.ApiClient
@@ -21,293 +34,442 @@ import com.mydramatv.android.ui.theme.LocalAppColors
 import kotlinx.coroutines.launch
 
 /**
- * 应用设置页面：清爽原生分组白卡风格，提供深浅主题切换、电视直播 M3U 配置、
- * 外部纯 HTTP 影视订阅导入、本机轻量观看续播记录清理及红果匿名设备维护。
+ * 分组卡片式「设置与偏好」页面，遵循清爽的国产旗舰应用规范：
+ * - 外观与显示（日/夜模式一键切换）
+ * - 播放源订阅（电视直播 M3U 地址 + 预设一键填入、TVBox 影视订阅弹窗编辑）
+ * - 数据与维护（本地续播记忆条数展示与一键清理、红果游客设备重置）
  *
- * @param api 本地 Go 核心 API 客户端
- * @param prefs 本地偏好设置管理器
- * @param darkTheme 当前是否为深色夜间模式
- * @param onToggleDarkTheme 切换深浅模式回调
- * @param liveUrl 当前电视直播 M3U 订阅地址
+ * @param api Go 内核 HTTP API 客户端
+ * @param prefs 本地偏好与观看记录存储
+ * @param darkTheme 当前是否处于深色模式
+ * @param liveUrl 当前配置的直播源地址
+ * @param vodSubUrl 当前配置的影视点播订阅地址
+ * @param onToggleTheme 切换日夜主题回调
  * @param onSaveLiveUrl 保存直播源地址回调
- * @param vodSubUrl 当前外部 TVBox 订阅地址
- * @param onSaveVodSubUrl 保存影视订阅地址回调
+ * @param onSaveVodSubUrl 保存影视点播订阅地址回调
+ * @param onVodConfigReloaded 影视订阅重新加载成功后通知外部刷新站点列表
  * @param onBack 返回上一页回调
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     api: ApiClient,
     prefs: LocalPrefs,
     darkTheme: Boolean,
-    onToggleDarkTheme: (Boolean) -> Unit,
     liveUrl: String,
-    onSaveLiveUrl: (String) -> Unit,
     vodSubUrl: String,
+    onToggleTheme: () -> Unit,
+    onSaveLiveUrl: (String) -> Unit,
     onSaveVodSubUrl: (String) -> Unit,
+    onVodConfigReloaded: () -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val ext = LocalAppColors.current
-    var liveInput by remember(liveUrl) { mutableStateOf(liveUrl) }
-    var vodInput by remember(vodSubUrl) { mutableStateOf(vodSubUrl) }
-    var statusMsg by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var historyCount by remember { mutableIntStateOf(prefs.getRecentHistory().size) }
+
+    var historyCount by remember { mutableIntStateOf(prefs.getRecentHistory(null).size) }
+    var showLiveDialog by remember { mutableStateOf(false) }
+    var showVodDialog by remember { mutableStateOf(false) }
+    var resettingDevice by remember { mutableStateOf(false) }
+    var savingVod by remember { mutableStateOf(false) }
+
+    val appVersion = remember(context) {
+        runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
+        }.getOrDefault("")
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
+        // 顶栏
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(ext.barBg)
                 .statusBarsPadding()
-                .padding(horizontal = 4.dp, vertical = 4.dp),
+                .padding(horizontal = 6.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "返回",
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
             }
             Text(
-                text = "设置与片源",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
+                text = "设置与偏好",
+                fontSize = 16.5.sp,
+                fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
-        HorizontalDivider(thickness = 0.5.dp, color = ext.divider)
+        HorizontalDivider(color = ext.divider, thickness = 0.5.dp)
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+        LazyColumn(
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.fillMaxSize()
         ) {
-            if (statusMsg.isNotEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = ext.softAccentBg,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = statusMsg,
-                        fontSize = 13.sp,
-                        color = ext.accent,
-                        modifier = Modifier.padding(12.dp)
+            // 分组 1：外观与体验
+            item {
+                SettingsGroupCard(title = "外观与显示") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggleTheme() }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SettingsIconBadge(
+                            icon = Icons.Default.Brightness6,
+                            tint = ext.accent,
+                            bg = ext.softAccentBg
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "柔炭深色模式",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (darkTheme) "已开启暗色护眼外观" else "当前为清爽明亮日间外观",
+                                fontSize = 11.5.sp,
+                                color = ext.textMuted
+                            )
+                        }
+                        Switch(
+                            checked = darkTheme,
+                            onCheckedChange = { onToggleTheme() }
+                        )
+                    }
+                }
+            }
+
+            // 分组 2：内容源配置
+            item {
+                SettingsGroupCard(title = "播放源订阅") {
+                    val liveLabel = LocalPrefs.PUBLIC_LIVE_PRESETS.firstOrNull { it.second == liveUrl }?.first
+                        ?: liveUrl.ifEmpty { "未配置直播源" }
+                    SettingsActionRow(
+                        icon = Icons.Default.LiveTv,
+                        iconTint = Color(0xFF0EA5E9),
+                        iconBg = Color(0x1A0EA5E9),
+                        title = "电视直播 M3U 订阅",
+                        subtitle = liveLabel,
+                        onClick = { showLiveDialog = true }
+                    )
+                    HorizontalDivider(
+                        color = ext.divider,
+                        thickness = 0.5.dp,
+                        modifier = Modifier.padding(start = 56.dp)
+                    )
+                    SettingsActionRow(
+                        icon = Icons.Default.Movie,
+                        iconTint = Color(0xFF8B5CF6),
+                        iconBg = Color(0x1A8B5CF6),
+                        title = "影视 TVBox 聚合订阅",
+                        subtitle = vodSubUrl.ifEmpty { "默认内置多站聚合片库（点击可自定义订阅）" },
+                        onClick = { showVodDialog = true }
                     )
                 }
             }
 
-            // 外观模式卡片
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("深色夜间模式", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = if (darkTheme) "已开启护眼深色模式" else "当前为清爽日间浅色",
-                            fontSize = 12.sp,
-                            color = ext.textMuted
-                        )
-                    }
-                    Switch(
-                        checked = darkTheme,
-                        onCheckedChange = onToggleDarkTheme,
-                        colors = SwitchDefaults.colors(checkedTrackColor = ext.accent)
-                    )
-                }
-            }
-
-            // 本机续播记忆卡片
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("本机续播记录", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "仅在本机轻记最近 20 部进度（当前 $historyCount 条）",
-                            fontSize = 12.sp,
-                            color = ext.textMuted
-                        )
-                    }
-                    OutlinedButton(
-                        enabled = historyCount > 0,
+            // 分组 3：数据与维护
+            item {
+                SettingsGroupCard(title = "数据与维护") {
+                    SettingsActionRow(
+                        icon = Icons.Default.DeleteSweep,
+                        iconTint = Color(0xFFF97316),
+                        iconBg = Color(0x1AF97316),
+                        title = "清空本地续播记录",
+                        subtitle = if (historyCount > 0) "已保存 $historyCount 条剧集/影视秒级进度" else "暂无观看记录",
                         onClick = {
                             prefs.clearHistory()
                             historyCount = 0
-                            statusMsg = "已清空本机观看续播记录"
-                        },
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Text("清空", fontSize = 12.5.sp)
-                    }
+                            Toast.makeText(context, "已清空本地观看记录", Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                    HorizontalDivider(
+                        color = ext.divider,
+                        thickness = 0.5.dp,
+                        modifier = Modifier.padding(start = 56.dp)
+                    )
+                    SettingsActionRow(
+                        icon = Icons.Default.Refresh,
+                        iconTint = Color(0xFF10B981),
+                        iconBg = Color(0x1A10B981),
+                        title = "重置红果短剧游客身份",
+                        subtitle = if (resettingDevice) "正在重新注册设备凭证..." else "当短剧拉流提示限流或异常时点击刷新",
+                        onClick = {
+                            if (!resettingDevice) {
+                                resettingDevice = true
+                                scope.launch {
+                                    runCatching { api.hgResetDevice() }
+                                        .onSuccess {
+                                            Toast.makeText(context, "游客设备身份已重新生成", Toast.LENGTH_SHORT).show()
+                                        }
+                                        .onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "重置失败", Toast.LENGTH_SHORT).show()
+                                        }
+                                    resettingDevice = false
+                                }
+                            }
+                        }
+                    )
                 }
             }
 
-            // 电视直播源卡片
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text("电视直播源（M3U / TXT）", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = "纯文本播放列表，安全无插件。可填自家 IPTV 地址，或直接点下方开源社区公开源。",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = liveInput,
-                        onValueChange = { liveInput = it },
-                        placeholder = { Text("粘贴 .m3u / .txt 直播源地址", fontSize = 13.sp) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = {
-                            onSaveLiveUrl(liveInput.trim())
-                            statusMsg = "电视直播源已保存，返回「直播」页即可生效"
-                        },
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = ext.accent)
+            // 分组 4：关于
+            item {
+                SettingsGroupCard(title = "关于") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("保存直播源", color = Color.White)
-                    }
-
-                    HorizontalDivider(thickness = 0.5.dp, color = ext.divider)
-                    Text("开源社区公开源一键填入：", fontSize = 12.sp, color = ext.textMuted)
-                    LocalPrefs.PUBLIC_LIVE_PRESETS.forEach { (label, url) ->
-                        OutlinedButton(
-                            onClick = {
-                                liveInput = url
-                                onSaveLiveUrl(url)
-                                statusMsg = "已选用：$label"
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text(label, maxLines = 1, fontSize = 12.5.sp)
+                        SettingsIconBadge(
+                            icon = Icons.Default.Info,
+                            tint = ext.textMuted,
+                            bg = ext.inputBg
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            val verText = if (appVersion.isNotEmpty()) "v$appVersion" else ""
+                            Text(
+                                text = "轻影 $verText".trim(),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "内嵌 Go 媒体加速核心 + Media3 硬解引擎",
+                                fontSize = 11.5.sp,
+                                color = ext.textMuted
+                            )
                         }
                     }
                 }
             }
+        }
+    }
 
-            // 影视点播订阅卡片
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text("影视点播订阅（可选）", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = "支持导入纯 HTTP 的 TVBox JSON / T4 订阅，自动过滤不安全的爬虫脚本。",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+    // 直播源编辑弹窗
+    if (showLiveDialog) {
+        var draft by remember(liveUrl) { mutableStateOf(liveUrl) }
+        AlertDialog(
+            onDismissRequest = { showLiveDialog = false },
+            title = { Text("配置电视直播源", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
-                        value = vodInput,
-                        onValueChange = { vodInput = it },
-                        placeholder = { Text("粘贴 TVBox 订阅 URL（可选）", fontSize = 13.sp) },
+                        value = draft,
+                        onValueChange = { draft = it },
+                        label = { Text("M3U / TXT 订阅地址") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Button(
-                        enabled = !busy && vodInput.isNotBlank(),
-                        onClick = {
-                            scope.launch {
-                                busy = true
-                                statusMsg = "正在拉取并校验影视订阅..."
-                                runCatching {
-                                    val loaded = api.tvLoadConfig(vodInput.trim())
-                                    onSaveVodSubUrl(vodInput.trim())
-                                    statusMsg = "导入成功，新增 ${loaded.size} 个安全纯 HTTP 影视站点"
-                                }.onFailure { err ->
-                                    statusMsg = "导入失败：${err.message}"
-                                }
-                                busy = false
-                            }
-                        },
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = ext.accent)
-                    ) {
-                        Text("导入影视订阅", color = Color.White)
+                    Text("常用公开直播源（点击填入）：", fontSize = 12.sp, color = ext.textMuted)
+                    LocalPrefs.PUBLIC_LIVE_PRESETS.forEach { (label, url) ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (draft == url) ext.softAccentBg else ext.inputBg,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { draft = url }
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 12.sp,
+                                color = if (draft == url) ext.accent else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
                     }
                 }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSaveLiveUrl(draft.trim())
+                        showLiveDialog = false
+                        Toast.makeText(context, "直播源已更新", Toast.LENGTH_SHORT).show()
+                    }
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLiveDialog = false }) { Text("取消") }
             }
+        )
+    }
 
-            // 红果维护卡片
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("红果短剧维护", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = "若短剧偶发限流或无法起播，可点击重置本机匿名设备指纹。",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+    // TVBox 影视订阅编辑弹窗
+    if (showVodDialog) {
+        var draft by remember(vodSubUrl) { mutableStateOf(vodSubUrl) }
+        AlertDialog(
+            onDismissRequest = { if (!savingVod) showVodDialog = false },
+            title = { Text("配置影视点播订阅", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        label = { Text("TVBox 配置接口地址（留空使用内置站）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedButton(
-                        enabled = !busy,
-                        onClick = {
-                            scope.launch {
-                                busy = true
-                                runCatching {
-                                    api.hgResetDevice()
-                                    statusMsg = "已重置红果匿名设备身份"
-                                }.onFailure { err ->
-                                    statusMsg = "重置失败：${err.message}"
-                                }
-                                busy = false
-                            }
-                        },
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Text("重置红果匿名设备")
-                    }
+                    Text(
+                        text = "提示：支持标准 TVBox JSON 接口地址，清空保存即可切回默认内置聚合源。",
+                        fontSize = 11.5.sp,
+                        color = ext.textMuted
+                    )
                 }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !savingVod,
+                    onClick = {
+                        val target = draft.trim()
+                        savingVod = true
+                        scope.launch {
+                            runCatching {
+                                if (target.isNotEmpty()) {
+                                    api.tvLoadConfig(target)
+                                }
+                                onSaveVodSubUrl(target)
+                                onVodConfigReloaded()
+                            }.onSuccess {
+                                showVodDialog = false
+                                Toast.makeText(context, "影视订阅已保存并生效", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "订阅解析失败", Toast.LENGTH_SHORT).show()
+                            }
+                            savingVod = false
+                        }
+                    }
+                ) { Text(if (savingVod) "校验中..." else "保存并应用") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !savingVod,
+                    onClick = { showVodDialog = false }
+                ) { Text("取消") }
             }
-            Spacer(Modifier.height(12.dp))
+        )
+    }
+}
+
+/**
+ * 分组卡片容器：带小号分类标题与圆角边框卡面。
+ *
+ * @param title 分组小标题
+ * @param content 分组内设置项列表内容
+ */
+@Composable
+private fun SettingsGroupCard(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val ext = LocalAppColors.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = title,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = ext.textMuted,
+            modifier = Modifier.padding(start = 6.dp, bottom = 6.dp)
+        )
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.5.dp, ext.divider, RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(14.dp))
+        ) {
+            Column(content = content)
         }
+    }
+}
+
+/**
+ * 标准设置操作行：圆角图标徽章 + 主副文案 + 右向箭头。
+ */
+@Composable
+private fun SettingsActionRow(
+    icon: ImageVector,
+    iconTint: Color,
+    iconBg: Color,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    val ext = LocalAppColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SettingsIconBadge(icon = icon, tint = iconTint, bg = iconBg)
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (subtitle.isNotEmpty()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    fontSize = 11.5.sp,
+                    color = ext.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = ext.textMuted,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+/**
+ * 32dp 柔和底色图标容器，提升分组设置项视觉辨识度。
+ */
+@Composable
+private fun SettingsIconBadge(
+    icon: ImageVector,
+    tint: Color,
+    bg: Color
+) {
+    Box(
+        modifier = Modifier
+            .size(32.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(18.dp)
+        )
     }
 }

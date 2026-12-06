@@ -101,6 +101,35 @@ class ApiClient(private val baseUrl: String) {
     }
 
     /**
+     * 获取红果短剧实时热搜关键词列表。
+     *
+     * @return 去重后的真实热搜词列表
+     */
+    suspend fun hgHotSearch(): List<String> {
+        val json = getJson("/api/hg/hot")
+        val result = linkedSetOf<String>()
+        val guesses = json.optJSONArray("guesses")
+        if (guesses != null) {
+            for (i in 0 until guesses.length()) {
+                val w = guesses.optString(i).trim()
+                if (w.isNotEmpty()) result.add(w)
+            }
+        }
+        val boards = json.optJSONArray("boards")
+        if (boards != null) {
+            for (i in 0 until boards.length()) {
+                val b = boards.optJSONObject(i) ?: continue
+                val bItems = b.optJSONArray("items") ?: continue
+                for (j in 0 until bItems.length()) {
+                    val word = bItems.optJSONObject(j)?.optString("word")?.trim().orEmpty()
+                    if (word.isNotEmpty()) result.add(word)
+                }
+            }
+        }
+        return result.toList()
+    }
+
+    /**
      * 获取红果短剧排行榜列表。
      *
      * @param cursor 分页游标
@@ -300,19 +329,23 @@ class ApiClient(private val baseUrl: String) {
     }
 
     /**
-     * 获取指定影视站点分类下的分页影片列表。
+     * 获取指定影视站点分类下的分页影片列表（包含 hasMore 分页状态以支持触底无限加载）。
      *
      * @param siteKey 影视站点 Key
      * @param tid 分类 ID
      * @param page 页码（从 1 开始）
-     * @return 影片列表
+     * @return 分页影片结果对象
      */
-    suspend fun tvCategory(siteKey: String, tid: String, page: Int = 1): List<VodItem> {
+    suspend fun tvCategory(siteKey: String, tid: String, page: Int = 1): VodCategoryPage {
         val json = getJson(
             "/api/tv/category",
             mapOf("siteKey" to siteKey, "tid" to tid, "page" to page.toString())
         )
-        return parseVodList(json.optJSONArray("items"))
+        return VodCategoryPage(
+            items = parseVodList(json.optJSONArray("items")),
+            page = json.optInt("page", page),
+            hasMore = json.optBoolean("hasMore", false)
+        )
     }
 
     /**
