@@ -34,9 +34,11 @@ import java.util.concurrent.TimeUnit
 /**
  * IPv4 优先的 DNS 解析器：避免部分国内手机网络/路由器的残缺 IPv6 线路导致视频分片连接挂起卡死。
  */
-private val Ipv4PreferredDns = Dns { hostname ->
-    val all = InetAddress.getAllByName(hostname).toList()
-    all.sortedBy { if (it is Inet4Address) 0 else 1 }
+private val Ipv4PreferredDns = object : Dns {
+    override fun lookup(hostname: String): List<InetAddress> {
+        val all = InetAddress.getAllByName(hostname).toList()
+        return all.sortedBy { if (it is Inet4Address) 0 else 1 }
+    }
 }
 
 // 全局复用媒体拉流 OkHttpClient 与连接池，减少 TLS 握手与线程创建开销

@@ -113,45 +113,43 @@ fun DramaScreen(
                 loading = false
                 refreshing = false
             }
-            return
-        }
-
-        if (reset) {
-            if (isPull) refreshing = true else loading = true
-            errorMsg = ""
-        } else {
-            if (loadingMore || !state.hasMore) return
-            loadingMore = true
-        }
-        try {
-            val reqCursor = if (reset) "" else state.cursor
-            val page = when {
-                state.submittedQuery.isNotEmpty() -> api.hgSearch(state.submittedQuery, reqCursor)
-                state.activeTab == 1 -> api.hgRank(reqCursor)
-                else -> api.hgDiscover(cursor = reqCursor)
-            }
+        } else if (reset || (!loadingMore && state.hasMore)) {
             if (reset) {
-                state.items = page.items
-                state.loadedKey = targetKey
+                if (isPull) refreshing = true else loading = true
+                errorMsg = ""
             } else {
-                val existing = state.items.map { it.id }.toSet()
-                state.items = state.items + page.items.filter { it.id !in existing }
+                loadingMore = true
             }
-            state.cursor = page.cursor
-            state.hasMore = page.hasMore
-            if (state.items.isEmpty()) {
-                errorMsg = if (state.submittedQuery.isNotEmpty()) {
-                    "未找到相关短剧，请尝试更换关键词"
-                } else {
-                    "暂无数据，请下拉刷新重试"
+            try {
+                val reqCursor = if (reset) "" else state.cursor
+                val page = when {
+                    state.submittedQuery.isNotEmpty() -> api.hgSearch(state.submittedQuery, reqCursor)
+                    state.activeTab == 1 -> api.hgRank(reqCursor)
+                    else -> api.hgDiscover(cursor = reqCursor)
                 }
+                if (reset) {
+                    state.items = page.items
+                    state.loadedKey = targetKey
+                } else {
+                    val existing = state.items.map { it.id }.toSet()
+                    state.items = state.items + page.items.filter { it.id !in existing }
+                }
+                state.cursor = page.cursor
+                state.hasMore = page.hasMore
+                if (state.items.isEmpty()) {
+                    errorMsg = if (state.submittedQuery.isNotEmpty()) {
+                        "未找到相关短剧，请尝试更换关键词"
+                    } else {
+                        "暂无数据，请下拉刷新重试"
+                    }
+                }
+            } catch (e: Exception) {
+                errorMsg = e.message ?: "网络请求异常，请检查连接"
+            } finally {
+                loading = false
+                refreshing = false
+                loadingMore = false
             }
-        } catch (e: Exception) {
-            errorMsg = e.message ?: "网络请求异常，请检查连接"
-        } finally {
-            loading = false
-            refreshing = false
-            loadingMore = false
         }
     }
 
