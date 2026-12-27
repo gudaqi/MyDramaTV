@@ -156,8 +156,8 @@ fun VodScreen(
         }
     }
 
-    // 初始化站点列表与默认站点首页
-    LaunchedEffect(Unit) {
+    // 初始化站点列表、默认站点首页以及从首页带入的目标分类直达
+    LaunchedEffect(state.pendingCatId) {
         if (state.sites.isEmpty()) {
             loading = true
             try {
@@ -172,7 +172,20 @@ fun VodScreen(
                 loading = false
             }
         }
-        if (!state.isSearching && state.activeSiteKey.isNotEmpty() && state.loadedHomeKey != state.activeSiteKey) {
+        if (state.activeSiteKey.isEmpty()) return@LaunchedEffect
+
+        val targetPendingCat = state.pendingCatId
+        if (targetPendingCat.isNotEmpty()) {
+            state.pendingCatId = ""
+            state.isSearching = false
+            if (state.loadedHomeKey != state.activeSiteKey || state.categories.isEmpty()) {
+                loadHome(state.activeSiteKey, false)
+            }
+            if (state.categories.any { it.id == targetPendingCat }) {
+                state.activeCatId = targetPendingCat
+                loadCategoryPage(state.activeSiteKey, targetPendingCat, true, false)
+            }
+        } else if (!state.isSearching && state.loadedHomeKey != state.activeSiteKey) {
             loadHome(state.activeSiteKey, false)
         }
     }

@@ -124,6 +124,9 @@ func (s *Server) handleTVLive(w http.ResponseWriter, r *http.Request) {
 		}
 		groups = filterLiveGroups(fetched)
 		s.liveMu.Lock()
+		if len(s.liveCache) >= 8 {
+			s.liveCache = make(map[string]liveCacheEntry)
+		}
 		s.liveCache[liveURL] = liveCacheEntry{groups: groups, createdAt: time.Now()}
 		s.liveMu.Unlock()
 	}
@@ -278,6 +281,12 @@ func (s *Server) handleTVHome(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.homeMu.Lock()
+	if len(s.homeCache) >= 24 {
+		s.homeCache = make(map[string]homeCacheEntry)
+	}
+	if len(s.blockedCats) >= 24 {
+		s.blockedCats = make(map[string]map[string]bool)
+	}
 	s.homeCache[siteKey] = homeCacheEntry{
 		categories: safeCats,
 		items:      items,

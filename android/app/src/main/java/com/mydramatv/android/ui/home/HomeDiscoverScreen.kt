@@ -25,12 +25,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.mydramatv.android.R
 import com.mydramatv.android.data.*
 import com.mydramatv.android.ui.HomeTabState
@@ -404,15 +406,23 @@ private fun MobileHeroHeader(
             .height(430.dp)
             .background(Color(0xFF0A0F1A))
     ) {
-        // 1. 可左右滑动的巨幅背景海报轮播
+        // 1. 可左右滑动的巨幅背景海报轮播（限制最大解码尺寸以控制低配手机内存峰值）
         if (heroItems.isNotEmpty()) {
+            val context = LocalContext.current
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize()
             ) { page ->
                 val item = heroItems[page]
+                val request = remember(item.coverUrl) {
+                    ImageRequest.Builder(context)
+                        .data(item.coverUrl)
+                        .size(1080, 960)
+                        .crossfade(true)
+                        .build()
+                }
                 AsyncImage(
-                    model = item.coverUrl,
+                    model = request,
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -1371,8 +1381,16 @@ private fun MobilePosterCard(
                 .background(ext.inputBg)
         ) {
             if (coverUrl.isNotEmpty()) {
+                val context = LocalContext.current
+                val request = remember(coverUrl) {
+                    ImageRequest.Builder(context)
+                        .data(coverUrl)
+                        .size(420, 580)
+                        .crossfade(true)
+                        .build()
+                }
                 AsyncImage(
-                    model = coverUrl,
+                    model = request,
                     contentDescription = title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

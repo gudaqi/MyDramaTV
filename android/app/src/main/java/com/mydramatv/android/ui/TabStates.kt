@@ -64,6 +64,7 @@ class VodTabState {
     var activeSiteKey by mutableStateOf("")
     var categories by mutableStateOf<List<VodCategory>>(emptyList())
     var activeCatId by mutableStateOf("")
+    var pendingCatId by mutableStateOf("")
     var items by mutableStateOf<List<VodItem>>(emptyList())
     var catPage by mutableIntStateOf(1)
     var catHasMore by mutableStateOf(false)

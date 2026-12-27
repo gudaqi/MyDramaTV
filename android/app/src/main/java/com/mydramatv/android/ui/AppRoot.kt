@@ -235,8 +235,11 @@ fun AppRoot(baseUrl: String) {
                                         onOpenSearch = { currentMode = AppMode.VOD },
                                         onOpenLiveTab = { currentMode = AppMode.LIVE_TV },
                                         onOpenVodCategory = { catId ->
+                                            if (homeState.activeSiteKey.isNotEmpty() && vodState.activeSiteKey.isEmpty()) {
+                                                vodState.activeSiteKey = homeState.activeSiteKey
+                                            }
                                             if (!catId.isNullOrEmpty()) {
-                                                vodState.activeCatId = catId
+                                                vodState.pendingCatId = catId
                                             }
                                             currentMode = AppMode.VOD
                                         },
