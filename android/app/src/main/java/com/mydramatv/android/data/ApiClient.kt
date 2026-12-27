@@ -315,7 +315,7 @@ class ApiClient(private val baseUrl: String) {
                 groups.add(LiveGroup(name = gObj.optString("name"), channels = channels))
             }
         }
-        return groups
+        return ContentFilter.filterLiveGroups(groups)
     }
 
     /**
@@ -347,7 +347,10 @@ class ApiClient(private val baseUrl: String) {
         val list = mutableListOf<VodSite>()
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
-            list.add(VodSite(key = obj.optString("key"), name = obj.optString("name")))
+            val name = obj.optString("name")
+            if (!ContentFilter.isBlockedCategory(name)) {
+                list.add(VodSite(key = obj.optString("key"), name = name))
+            }
         }
         return list
     }
@@ -364,7 +367,10 @@ class ApiClient(private val baseUrl: String) {
         val list = mutableListOf<VodSite>()
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
-            list.add(VodSite(key = obj.optString("key"), name = obj.optString("name")))
+            val name = obj.optString("name")
+            if (!ContentFilter.isBlockedCategory(name)) {
+                list.add(VodSite(key = obj.optString("key"), name = name))
+            }
         }
         return list
     }
@@ -386,8 +392,8 @@ class ApiClient(private val baseUrl: String) {
             }
         }
         return VodHomeResult(
-            categories = cats,
-            items = parseVodList(json.optJSONArray("items"))
+            categories = ContentFilter.filterCategories(cats),
+            items = ContentFilter.filterVods(parseVodList(json.optJSONArray("items")))
         )
     }
 
@@ -405,7 +411,7 @@ class ApiClient(private val baseUrl: String) {
             mapOf("siteKey" to siteKey, "tid" to tid, "page" to page.toString())
         )
         return VodCategoryPage(
-            items = parseVodList(json.optJSONArray("items")),
+            items = ContentFilter.filterVods(parseVodList(json.optJSONArray("items"))),
             page = json.optInt("page", page),
             hasMore = json.optBoolean("hasMore", false)
         )
@@ -419,7 +425,7 @@ class ApiClient(private val baseUrl: String) {
      */
     suspend fun tvSearch(query: String): List<VodItem> {
         val json = getJson("/api/tv/search", mapOf("q" to query))
-        return parseVodList(json.optJSONArray("items"))
+        return ContentFilter.filterVods(parseVodList(json.optJSONArray("items")))
     }
 
     /**
@@ -503,6 +509,7 @@ class ApiClient(private val baseUrl: String) {
             title = obj.optString("title"),
             coverUrl = obj.optString("coverUrl"),
             remarks = obj.optString("remarks"),
+            typeName = obj.optString("typeName"),
             year = obj.optString("year"),
             area = obj.optString("area"),
             score = obj.optString("score"),

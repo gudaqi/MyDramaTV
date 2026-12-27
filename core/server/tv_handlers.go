@@ -36,6 +36,7 @@ type tvVodDTO struct {
 	Title    string `json:"title"`
 	CoverURL string `json:"coverUrl"`
 	Remarks  string `json:"remarks"`
+	TypeName string `json:"typeName"`
 	Year     string `json:"year"`
 	Area     string `json:"area"`
 	Score    string `json:"score"`
@@ -58,6 +59,7 @@ func toTVVodDTO(v tvbox.Vod) tvVodDTO {
 		Title:    v.Title,
 		CoverURL: v.CoverURL,
 		Remarks:  v.Remarks,
+		TypeName: v.TypeName,
 		Year:     v.Year,
 		Area:     v.Area,
 		Score:    v.Score,
@@ -120,7 +122,7 @@ func (s *Server) handleTVLive(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadGateway, err)
 			return
 		}
-		groups = fetched
+		groups = filterLiveGroups(fetched)
 		s.liveMu.Lock()
 		s.liveCache[liveURL] = liveCacheEntry{groups: groups, createdAt: time.Now()}
 		s.liveMu.Unlock()
@@ -193,8 +195,8 @@ func (s *Server) handleTVLoadConfig(w http.ResponseWriter, r *http.Request) {
 	supported := make([]tvbox.Site, 0, len(cfg.Sites))
 	s.siteMu.Lock()
 	for _, site := range cfg.Sites {
-		// 仅保留安全的纯 HTTP 站点（CMS XML/JSON、T4），不执行 T3 安卓 JAR/脚本爬虫
-		if site.Type.Supported() {
+		// 仅保留安全的纯 HTTP 站点（CMS XML/JSON、T4），跳过 T3 脚本站及少儿不宜站点
+		if site.Type.Supported() && !isBlockedSiteName(site.Name) {
 			if _, exists := s.sites[site.Key]; !exists {
 				s.siteOrder = append(s.siteOrder, site.Key)
 			}
@@ -268,25 +270,24 @@ func (s *Server) handleTVHome(w http.ResponseWriter, r *http.Request) {
 	}
 	s.markSiteHealthy(siteKey)
 
-	items := make([]tvVodDTO, 0, len(res.Items))
-	for _, it := range res.Items {
+	safeCats, blockedIDs := filterVodCategories(res.Categories)
+	safeItems := filterVodItems(res.Items)
+	items := make([]tvVodDTO, 0, len(safeItems))
+	for _, it := range safeItems {
 		items = append(items, toTVVodDTO(it))
-	}
-	cats := res.Categories
-	if cats == nil {
-		cats = []tvbox.Category{}
 	}
 
 	s.homeMu.Lock()
 	s.homeCache[siteKey] = homeCacheEntry{
-		categories: cats,
+		categories: safeCats,
 		items:      items,
 		createdAt:  time.Now(),
 	}
+	s.blockedCats[siteKey] = blockedIDs
 	s.homeMu.Unlock()
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"categories": cats,
+		"categories": safeCats,
 		"items":      items,
 	})
 }
@@ -307,6 +308,20 @@ func (s *Server) handleTVCategory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, errors.New("未找到对应影视站点"))
 		return
 	}
+
+	// 若该分类 ID 已被识别为少儿不宜分类，直接拦截返回空列表
+	s.homeMu.RLock()
+	isBlockedCat := s.blockedCats[siteKey] != nil && s.blockedCats[siteKey][tid]
+	s.homeMu.RUnlock()
+	if isBlockedCat {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items":   []tvVodDTO{},
+			"page":    page,
+			"hasMore": false,
+		})
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
@@ -318,8 +333,9 @@ func (s *Server) handleTVCategory(w http.ResponseWriter, r *http.Request) {
 	}
 	s.markSiteHealthy(siteKey)
 
-	items := make([]tvVodDTO, 0, len(res.Items))
-	for _, it := range res.Items {
+	safeItems := filterVodItems(res.Items)
+	items := make([]tvVodDTO, 0, len(safeItems))
+	for _, it := range safeItems {
 		items = append(items, toTVVodDTO(it))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -406,8 +422,12 @@ func (s *Server) handleTVSearch(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			dtos := make([]tvVodDTO, 0, len(res.Items))
-			for _, vod := range res.Items {
+			safeItems := filterVodItems(res.Items)
+			if len(safeItems) == 0 {
+				return
+			}
+			dtos := make([]tvVodDTO, 0, len(safeItems))
+			for _, vod := range safeItems {
 				if vod.SiteKey == "" {
 					vod.SiteKey = site.Key
 				}

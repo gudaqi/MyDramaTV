@@ -5,9 +5,10 @@ package com.mydramatv.android.data
  * 后续扩展抖音、B站、YouTube 等模块时只需在此追加模式项。
  */
 enum class AppMode(val label: String) {
-    DRAMA("红果短剧"),
-    LIVE_TV("电视直播"),
-    VOD("影视点播")
+    HOME("精选"),
+    LIVE_TV("直播"),
+    VOD("片库"),
+    DRAMA("短剧")
 }
 
 /**
@@ -117,6 +118,7 @@ data class VodItem(
     val title: String = "",
     val coverUrl: String = "",
     val remarks: String = "",
+    val typeName: String = "",
     val year: String = "",
     val area: String = "",
     val score: String = "",

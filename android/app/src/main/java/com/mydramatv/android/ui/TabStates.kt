@@ -14,6 +14,20 @@ import com.mydramatv.android.data.VodItem
 import com.mydramatv.android.data.VodSite
 
 /**
+ * 精选首页轻量状态容器：在底部 Tab 切换时保留已加载的影视精选、安全分类、红果短剧与换一批偏移量，秒切不重刷。
+ */
+class HomeTabState {
+    var activeSiteKey by mutableStateOf("")
+    var vodCategories by mutableStateOf<List<VodCategory>>(emptyList())
+    var vodItems by mutableStateOf<List<VodItem>>(emptyList())
+    var dramaItems by mutableStateOf<List<DramaSeries>>(emptyList())
+    var vodBatchOffset by mutableIntStateOf(0)
+    var selectedLiveGroup by mutableStateOf("全部")
+    var loaded by mutableStateOf(false)
+    val listState: LazyListState = LazyListState()
+}
+
+/**
  * 短剧页轻量状态容器：在底部 Tab 切换时保留已加载列表、热搜词、榜单分支与滚动位置，避免重复请求浪费流量。
  */
 class DramaTabState {

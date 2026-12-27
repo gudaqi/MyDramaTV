@@ -1,0 +1,98 @@
+name: Build Android TV APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-tv:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 缓存已编译的 Go 核心 core.aar（兼容 64 位与 32 位电视盒子）
+        id: cache-core-tv-aar
+        uses: actions/cache@v4
+        with:
+          path: tv/app/libs/core.aar
+          key: core-aar-tv-arm64-arm-${{ hashFiles('core/**') }}
+
+      - name: 配置 Go 环境
+        if: steps.cache-core-tv-aar.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+
+      - name: 配置 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: 配置预装 Android SDK 与 NDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> $GITHUB_ENV
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+          if [ -n "$ANDROID_NDK_LATEST_HOME" ] && [ -d "$ANDROID_NDK_LATEST_HOME" ]; then
+            echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> $GITHUB_ENV
+            echo "Using preinstalled NDK: $ANDROID_NDK_LATEST_HOME"
+          else
+            "$SDKMANAGER" "ndk;27.2.12479018"
+            echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> $GITHUB_ENV
+          fi
+
+      - name: 安装 gomobile 并编译共享核心 core.aar（arm64 + armv7 兼容各类电视与盒子）
+        if: steps.cache-core-tv-aar.outputs.cache-hit != 'true'
+        working-directory: core
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          go get -tool golang.org/x/mobile/cmd/gobind
+          go mod tidy
+          gomobile init
+          mkdir -p ../tv/app/libs
+          gomobile bind -v \
+            -target=android/arm64,android/arm \
+            -androidapi 26 \
+            -javapkg=com.mydramatv.core \
+            -o ../tv/app/libs/core.aar \
+            ./engine
+
+      - name: 配置 Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: 编译 Android TV APK
+        working-directory: tv
+        run: |
+          keytool -list -keystore app/qingying-debug.p12 -storetype PKCS12 -storepass qingying2026
+          gradle assembleDebug --no-daemon --console=plain
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/QingYing-tv.apk
+
+      - name: 发布 TV 版 APK 到私有 Releases（免解压直下）
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-tv
+          name: 轻影 TV 智能电视最新版
+          body: |
+            轻影 TV（智能电视 / 电视盒子专用版，兼容 arm64 与 armv7），支持遥控器操作与家庭少儿安全分类过滤，直接下载下方 `.apk` 传至电视安装即可。
+          files: tv/app/build/outputs/apk/debug/QingYing-tv.apk
+
+      - name: 备份上传 TV APK 产物到 Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: QingYing-TV-APK
+          path: tv/app/build/outputs/apk/debug/QingYing-tv.apk
+          retention-days: 30

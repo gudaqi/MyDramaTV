@@ -16,30 +16,38 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import com.mydramatv.android.data.AppMode
 
-// 参考主流国产视频 App（哔哩哔哩）的清爽日间 / 柔炭夜间统一色板，摒弃杂乱霓虹渐变
-val BrandPink = Color(0xFFFB7299)
-val BrandPinkDark = Color(0xFFE85A83)
+// 旗舰电光蓝 + 极净浅灰白 / 深邃影院暗夜蓝双主题色板（对齐手机端与 TV 端统一美学）
+val BrandBlue = Color(0xFF2563EB)
+val BrandBlueDark = Color(0xFF1D4ED8)
+val BrandBlueLight = Color(0xFF3B82F6)
+val BrandCoralStart = Color(0xFFFF5E3A)
+val BrandCoralEnd = Color(0xFFEF4444)
+val BrandGold = Color(0xFFF59E0B)
 
-private val LightCanvas = Color(0xFFF1F2F3)
+// 兼容旧引用别名，统一映射至新电光蓝主色
+val BrandPink = BrandBlue
+val BrandPinkDark = BrandBlueDark
+
+private val LightCanvas = Color(0xFFF5F7FA)
 private val LightSurface = Color(0xFFFFFFFF)
-private val LightInputBg = Color(0xFFF1F2F3)
-private val LightTextPrimary = Color(0xFF18191C)
-private val LightTextSecondary = Color(0xFF61666D)
-private val LightTextMuted = Color(0xFF9499A0)
-private val LightDivider = Color(0xFFE3E5E7)
-private val LightSoftPink = Color(0xFFFFEDF2)
+private val LightInputBg = Color(0xFFEEF2F6)
+private val LightTextPrimary = Color(0xFF0F172A)
+private val LightTextSecondary = Color(0xFF475569)
+private val LightTextMuted = Color(0xFF94A3B8)
+private val LightDivider = Color(0xFFE2E8F0)
+private val LightSoftAccent = Color(0xFFEFF6FF)
 
-private val DarkCanvas = Color(0xFF17181A)
-private val DarkSurface = Color(0xFF222327)
-private val DarkInputBg = Color(0xFF2C2E33)
-private val DarkTextPrimary = Color(0xFFE7E9EB)
-private val DarkTextSecondary = Color(0xFFA2A7AE)
-private val DarkTextMuted = Color(0xFF757A82)
-private val DarkDivider = Color(0xFF2F3136)
-private val DarkSoftPink = Color(0x2EFB7299)
+private val DarkCanvas = Color(0xFF090D16)
+private val DarkSurface = Color(0xFF131B2B)
+private val DarkInputBg = Color(0xFF1C263B)
+private val DarkTextPrimary = Color(0xFFF8FAFC)
+private val DarkTextSecondary = Color(0xFF94A3B8)
+private val DarkTextMuted = Color(0xFF64748B)
+private val DarkDivider = Color(0xFF1E293B)
+private val DarkSoftAccent = Color(0x332563EB)
 
 /**
- * 扩展语义色板，提供分割线、顶栏/底栏纯色面、输入框轻底与浅粉选中容器色。
+ * 扩展语义色板，提供分割线、顶栏/底栏纯色面、输入框轻底与浅蓝选中容器色。
  */
 data class AppExtendedColors(
     val isDark: Boolean,
@@ -58,23 +66,24 @@ val LocalAppColors = staticCompositionLocalOf {
         inputBg = LightInputBg,
         divider = LightDivider,
         textMuted = LightTextMuted,
-        softAccentBg = LightSoftPink,
-        accent = BrandPink
+        softAccentBg = LightSoftAccent,
+        accent = BrandBlue
     )
 }
 
 /**
- * 应用全局主题容器：统一使用清爽樱花粉主色与柔灰画布/纯白卡片层级（支持一键切换柔炭深色模式）。
+ * 应用全局主题容器：采用电光蓝主色、极净瓷白日间画布与影院暗夜蓝深色画布，
+ * 支持状态栏图标颜色随深色 Hero 头图与深浅主题自动适配。
  *
- * @param darkTheme true 为柔炭深色夜间模式，false 为清爽明亮日间模式
- * @param mode 当前所处业务模式（保留参数兼容调用，全应用视觉保持高度统一）
- * @param darkSystemBars 系统状态栏与底部小白条是否使用暗背景浅色图标（深色模式或沉浸全屏播放时为 true）
+ * @param darkTheme true 为影院暗夜深色模式，false 为极净瓷白日间模式
+ * @param mode 当前所处业务模式
+ * @param darkSystemBars 系统状态栏图标是否使用浅色文字（深色模式、首页深色头图或全屏播放时为 true）
  * @param content 主题包裹的子界面内容
  */
 @Composable
 fun MyDramaTVTheme(
     darkTheme: Boolean,
-    mode: AppMode = AppMode.DRAMA,
+    mode: AppMode = AppMode.HOME,
     darkSystemBars: Boolean = darkTheme,
     content: @Composable () -> Unit
 ) {
@@ -96,15 +105,15 @@ fun MyDramaTVTheme(
             }
             val controller = WindowCompat.getInsetsController(window, view)
             controller.isAppearanceLightStatusBars = !darkSystemBars
-            controller.isAppearanceLightNavigationBars = !darkSystemBars
+            controller.isAppearanceLightNavigationBars = !darkTheme
         }
     }
 
     val colorScheme = if (darkTheme) {
         darkColorScheme(
-            primary = BrandPink,
+            primary = BrandBlueLight,
             onPrimary = Color.White,
-            secondary = BrandPinkDark,
+            secondary = BrandBlue,
             background = DarkCanvas,
             onBackground = DarkTextPrimary,
             surface = DarkSurface,
@@ -115,9 +124,9 @@ fun MyDramaTVTheme(
         )
     } else {
         lightColorScheme(
-            primary = BrandPink,
+            primary = BrandBlue,
             onPrimary = Color.White,
-            secondary = BrandPinkDark,
+            secondary = BrandBlueDark,
             background = LightCanvas,
             onBackground = LightTextPrimary,
             surface = LightSurface,
@@ -135,8 +144,8 @@ fun MyDramaTVTheme(
             inputBg = DarkInputBg,
             divider = DarkDivider,
             textMuted = DarkTextMuted,
-            softAccentBg = DarkSoftPink,
-            accent = BrandPink
+            softAccentBg = DarkSoftAccent,
+            accent = BrandBlueLight
         )
     } else {
         AppExtendedColors(
@@ -145,8 +154,8 @@ fun MyDramaTVTheme(
             inputBg = LightInputBg,
             divider = LightDivider,
             textMuted = LightTextMuted,
-            softAccentBg = LightSoftPink,
-            accent = BrandPink
+            softAccentBg = LightSoftAccent,
+            accent = BrandBlue
         )
     }
 

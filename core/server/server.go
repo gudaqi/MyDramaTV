@@ -58,6 +58,7 @@ type Server struct {
 	liveCache   map[string]liveCacheEntry
 	homeMu      sync.RWMutex
 	homeCache   map[string]homeCacheEntry
+	blockedCats map[string]map[string]bool // 记录每个站点被过滤的少儿不宜分类 ID
 }
 
 // Start 在本机回环地址 127.0.0.1 上随机分配空闲端口启动核心 HTTP 服务。
@@ -105,6 +106,7 @@ func Start(dataDir string) (*Server, error) {
 		searchCache: make(map[string]searchCacheEntry),
 		liveCache:   make(map[string]liveCacheEntry),
 		homeCache:   make(map[string]homeCacheEntry),
+		blockedCats: make(map[string]map[string]bool),
 	}
 
 	// 按稳定顺序初始化默认公开 CMS 影视站索引

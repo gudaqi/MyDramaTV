@@ -1,0 +1,216 @@
+package com.mydramatv.tv.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * TV 端本地偏好设置与续播记忆管理器，持久化直播源、影视订阅、收藏频道与最近 30 条观看进度。
+ *
+ * @param context Android 应用上下文
+ */
+class LocalPrefs(context: Context) {
+
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences("mydramatv_tv_prefs", Context.MODE_PRIVATE)
+
+    companion object {
+        private const val KEY_LIVE_URL = "live_m3u_url"
+        private const val KEY_VOD_SUB_URL = "vod_sub_url"
+        private const val KEY_WATCH_HISTORY = "watch_history_v1"
+        private const val KEY_LIVE_FAVORITES = "live_favorites_v1"
+        private const val MAX_HISTORY_ITEMS = 30
+
+        /**
+         * 公开开源社区持续维护的纯文本 M3U 直播源快捷预设，供电视端遥控器一键选用。
+         */
+        val PUBLIC_LIVE_PRESETS: List<Pair<String, String>> = listOf(
+            "vbskycn 央视卫视（IPv4/IPv6 双栈）" to "https://live.zbds.top/tv/iptv4.m3u",
+            "vbskycn 纯 IPv6 高清源（需宽带支持 IPv6）" to "https://live.zbds.top/tv/iptv6.m3u",
+            "GitHub suxuang/myIPTV（经 gh-proxy 加速）" to "https://gh-proxy.org/https://raw.githubusercontent.com/suxuang/myIPTV/main/ipv4.m3u"
+        )
+    }
+
+    /**
+     * 读取当前配置的电视直播 M3U / TXT 订阅地址。
+     *
+     * @return 直播源 URL，未配置时返回空字符串
+     */
+    fun getLiveUrl(): String = prefs.getString(KEY_LIVE_URL, "") ?: ""
+
+    /**
+     * 保存电视直播 M3U / TXT 订阅地址。
+     *
+     * @param url 直播源 URL
+     */
+    fun setLiveUrl(url: String) {
+        prefs.edit().putString(KEY_LIVE_URL, url.trim()).apply()
+    }
+
+    /**
+     * 读取外部 TVBox 影视订阅地址。
+     *
+     * @return 影视订阅 URL，未配置时返回空字符串
+     */
+    fun getVodSubUrl(): String = prefs.getString(KEY_VOD_SUB_URL, "") ?: ""
+
+    /**
+     * 保存外部 TVBox 影视订阅地址。
+     *
+     * @param url 影视订阅 URL
+     */
+    fun setVodSubUrl(url: String) {
+        prefs.edit().putString(KEY_VOD_SUB_URL, url.trim()).apply()
+    }
+
+    /**
+     * 读取已收藏置顶的电视频道名称集合。
+     *
+     * @return 收藏频道名集合
+     */
+    fun getLiveFavorites(): Set<String> =
+        prefs.getStringSet(KEY_LIVE_FAVORITES, emptySet())?.toSet() ?: emptySet()
+
+    /**
+     * 切换某个电视频道的收藏状态并返回最新收藏集合。
+     *
+     * @param channelName 频道名称
+     * @return 更新后的收藏频道集合
+     */
+    fun toggleLiveFavorite(channelName: String): Set<String> {
+        val next = getLiveFavorites().toMutableSet()
+        if (!next.add(channelName)) {
+            next.remove(channelName)
+        }
+        prefs.edit().putStringSet(KEY_LIVE_FAVORITES, next).apply()
+        return next
+    }
+
+    /**
+     * 保存一条包含集数与秒级播放位置的续播记录，自动去重并最多保留最近 30 条。
+     *
+     * @param key 剧目唯一标识（如 hg:<id> 或 vod:<siteKey>:<id>）
+     * @param title 剧目名称
+     * @param episodeIndex 当前观看到的分集索引（从 0 开始）
+     * @param episodeTitle 当前分集标题
+     * @param positionMs 当前播放进度毫秒数
+     * @param durationMs 当前集总时长毫秒数
+     * @param coverUrl 封面图地址
+     * @param type 剧目类型标识（"hg" 或 "vod"）
+     * @param siteKey 影视站点 Key（仅 vod 需要）
+     * @param vodId 影视影片 ID（仅 vod 需要）
+     */
+    fun saveWatchProgress(
+        key: String,
+        title: String,
+        episodeIndex: Int,
+        episodeTitle: String,
+        positionMs: Long = 0L,
+        durationMs: Long = 0L,
+        coverUrl: String = "",
+        type: String = if (key.startsWith("hg:")) "hg" else "vod",
+        siteKey: String = "",
+        vodId: String = ""
+    ) {
+        if (key.isBlank()) return
+        val existing = getWatchProgress(key)
+        val finalCover = coverUrl.ifEmpty { existing?.coverUrl.orEmpty() }
+        val finalSiteKey = siteKey.ifEmpty { existing?.siteKey.orEmpty() }
+        val finalVodId = vodId.ifEmpty { existing?.vodId.orEmpty() }
+
+        val current = getRecentHistory().filterNot { it.key == key }.toMutableList()
+        current.add(
+            0,
+            WatchRecord(
+                key = key,
+                type = type,
+                siteKey = finalSiteKey,
+                vodId = finalVodId,
+                title = title,
+                coverUrl = finalCover,
+                episodeIndex = episodeIndex.coerceAtLeast(0),
+                episodeTitle = episodeTitle,
+                positionMs = positionMs.coerceAtLeast(0L),
+                durationMs = durationMs.coerceAtLeast(0L),
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        val trimmed = current.take(MAX_HISTORY_ITEMS)
+        val arr = JSONArray()
+        trimmed.forEach { rec ->
+            arr.put(
+                JSONObject().apply {
+                    put("key", rec.key)
+                    put("type", rec.type)
+                    put("siteKey", rec.siteKey)
+                    put("vodId", rec.vodId)
+                    put("title", rec.title)
+                    put("coverUrl", rec.coverUrl)
+                    put("episodeIndex", rec.episodeIndex)
+                    put("episodeTitle", rec.episodeTitle)
+                    put("positionMs", rec.positionMs)
+                    put("durationMs", rec.durationMs)
+                    put("updatedAt", rec.updatedAt)
+                }
+            )
+        }
+        prefs.edit().putString(KEY_WATCH_HISTORY, arr.toString()).apply()
+    }
+
+    /**
+     * 查询某部剧集/影片的上次观看进度。
+     *
+     * @param key 剧目唯一标识
+     * @return 匹配到的续播记录，未看过则返回 null
+     */
+    fun getWatchProgress(key: String): WatchRecord? {
+        if (key.isBlank()) return null
+        return getRecentHistory().firstOrNull { it.key == key }
+    }
+
+    /**
+     * 读取本机最近保存的观看续播记录（按最近观看时间倒序）。
+     *
+     * @param typeFilter 可选类型过滤（"hg" 或 "vod"，null 表示全部）
+     * @return 续播记录列表
+     */
+    fun getRecentHistory(typeFilter: String? = null): List<WatchRecord> {
+        val raw = prefs.getString(KEY_WATCH_HISTORY, "") ?: ""
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val list = ArrayList<WatchRecord>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val key = obj.optString("key")
+                val type = obj.optString("type", if (key.startsWith("hg:")) "hg" else "vod")
+                if (key.isNotEmpty() && (typeFilter == null || type == typeFilter)) {
+                    list.add(
+                        WatchRecord(
+                            key = key,
+                            type = type,
+                            siteKey = obj.optString("siteKey"),
+                            vodId = obj.optString("vodId"),
+                            title = obj.optString("title"),
+                            coverUrl = obj.optString("coverUrl"),
+                            episodeIndex = obj.optInt("episodeIndex", 0),
+                            episodeTitle = obj.optString("episodeTitle"),
+                            positionMs = obj.optLong("positionMs", 0L),
+                            durationMs = obj.optLong("durationMs", 0L),
+                            updatedAt = obj.optLong("updatedAt", 0L)
+                        )
+                    )
+                }
+            }
+            list
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * 清空本机全部观看续播记录。
+     */
+    fun clearHistory() {
+        prefs.edit().remove(KEY_WATCH_HISTORY).apply()
+    }
+}
