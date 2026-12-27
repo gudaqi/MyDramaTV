@@ -38,6 +38,7 @@ class LocalPrefs(context: Context) {
         private const val KEY_VOD_SUB_URL = "vod_sub_url"
         private const val KEY_WATCH_HISTORY = "watch_history_v2"
         private const val KEY_LIVE_FAVORITES = "live_favorites_v1"
+        private const val KEY_GITHUB_TOKEN = "github_release_token_v1"
         private const val MAX_HISTORY_ITEMS = 20
 
         /**
@@ -246,5 +247,21 @@ class LocalPrefs(context: Context) {
      */
     fun clearHistory() {
         prefs.edit().remove(KEY_WATCH_HISTORY).apply()
+    }
+
+    /**
+     * 读取本机保存的 GitHub 只读更新口令（仅私有仓库检查更新与下载 APK 时需要，绝不上传第三方）。
+     *
+     * @return 只读 Token，未配置时返回空字符串
+     */
+    fun getGitHubToken(): String = prefs.getString(KEY_GITHUB_TOKEN, "") ?: ""
+
+    /**
+     * 保存本机 GitHub 只读更新口令。
+     *
+     * @param token GitHub Personal Access Token（仅需 Contents: Read-only 权限）
+     */
+    fun setGitHubToken(token: String) {
+        prefs.edit().putString(KEY_GITHUB_TOKEN, token.trim()).apply()
     }
 }

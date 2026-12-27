@@ -287,6 +287,7 @@ fun TvAppRoot(baseUrl: String) {
 
                         TvNavSection.SETTINGS -> TvSettingsScreen(
                             apiClient = apiClient,
+                            prefs = prefs,
                             currentLiveUrl = liveUrl,
                             currentVodSubUrl = vodSubUrl,
                             onSaveLiveUrl = { newUrl ->

@@ -16,6 +16,8 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -29,7 +31,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mydramatv.android.data.ApiClient
+import com.mydramatv.android.data.AppUpdater
 import com.mydramatv.android.data.LocalPrefs
+import com.mydramatv.android.data.ReleaseUpdateInfo
 import com.mydramatv.android.ui.theme.LocalAppColors
 import kotlinx.coroutines.launch
 
@@ -70,6 +74,13 @@ fun SettingsScreen(
     var historyCount by remember { mutableIntStateOf(prefs.getRecentHistory(null).size) }
     var showLiveDialog by remember { mutableStateOf(false) }
     var showVodDialog by remember { mutableStateOf(false) }
+    var showTokenDialog by remember { mutableStateOf(false) }
+    var githubToken by remember { mutableStateOf(prefs.getGitHubToken()) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var downloadingUpdate by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableIntStateOf(0) }
+    var latestRelease by remember { mutableStateOf<ReleaseUpdateInfo?>(null) }
+    var updateStatusText by remember { mutableStateOf("") }
     var resettingDevice by remember { mutableStateOf(false) }
     var savingVod by remember { mutableStateOf(false) }
 
@@ -226,7 +237,105 @@ fun SettingsScreen(
                 }
             }
 
-            // 分组 4：关于
+            // 分组 4：应用更新（免自建后端，直连 GitHub Releases）
+            item {
+                SettingsGroupCard(title = "应用更新") {
+                    SettingsActionRow(
+                        icon = Icons.Default.SystemUpdate,
+                        iconTint = ext.accent,
+                        iconBg = ext.softAccentBg,
+                        title = "检查最新安装包",
+                        subtitle = when {
+                            downloadingUpdate -> "正在下载安装包：$downloadProgress%"
+                            checkingUpdate -> "正在连接 GitHub 检查最新版本..."
+                            updateStatusText.isNotEmpty() -> updateStatusText
+                            else -> "直连 GitHub Releases，免浏览器与 U 盘一键覆盖安装"
+                        },
+                        onClick = {
+                            if (!checkingUpdate && !downloadingUpdate) {
+                                scope.launch {
+                                    checkingUpdate = true
+                                    updateStatusText = ""
+                                    runCatching {
+                                        AppUpdater.checkLatestRelease(token = githubToken)
+                                    }.onSuccess { info ->
+                                        latestRelease = info
+                                        val sizeMb = String.format("%.1f MB", info.assetSizeBytes / (1024.0 * 1024.0))
+                                        updateStatusText = "发现安装包：${info.assetName}（$sizeMb）"
+                                    }.onFailure { err ->
+                                        updateStatusText = err.message ?: "检查更新失败"
+                                    }
+                                    checkingUpdate = false
+                                }
+                            }
+                        }
+                    )
+
+                    if (latestRelease != null) {
+                        HorizontalDivider(color = ext.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = latestRelease!!.releaseName.ifEmpty { latestRelease!!.assetName },
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (latestRelease!!.publishedAt.isNotEmpty()) {
+                                    Text(
+                                        text = "发布时间：${latestRelease!!.publishedAt.replace("T", " ").removeSuffix("Z")}",
+                                        fontSize = 11.5.sp,
+                                        color = ext.textMuted
+                                    )
+                                }
+                            }
+                            Button(
+                                enabled = !downloadingUpdate,
+                                onClick = {
+                                    val target = latestRelease ?: return@Button
+                                    scope.launch {
+                                        downloadingUpdate = true
+                                        downloadProgress = 0
+                                        runCatching {
+                                            AppUpdater.downloadAndInstall(
+                                                context = context,
+                                                info = target,
+                                                token = githubToken,
+                                                onProgress = { pct -> downloadProgress = pct }
+                                            )
+                                        }.onFailure { err ->
+                                            updateStatusText = err.message ?: "下载失败"
+                                            Toast.makeText(context, updateStatusText, Toast.LENGTH_LONG).show()
+                                        }
+                                        downloadingUpdate = false
+                                    }
+                                },
+                                shape = RoundedCornerShape(16.dp)
+                            ) {
+                                Text(if (downloadingUpdate) "$downloadProgress%" else "立即安装", fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = ext.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
+
+                    SettingsActionRow(
+                        icon = Icons.Default.VpnKey,
+                        iconTint = Color(0xFF0EA5E9),
+                        iconBg = Color(0x180EA5E9),
+                        title = "GitHub 更新口令（私有仓库必填）",
+                        subtitle = if (githubToken.isNotEmpty()) "已配置只读口令（仅存本机）" else "未配置（公开仓库可留空，私有仓库请填入只读 Token）",
+                        onClick = { showTokenDialog = true }
+                    )
+                }
+            }
+
+            // 分组 5：关于
             item {
                 SettingsGroupCard(title = "关于") {
                     Row(
@@ -259,6 +368,44 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    // GitHub 只读更新口令配置弹窗
+    if (showTokenDialog) {
+        var tokenDraft by remember(githubToken) { mutableStateOf(githubToken) }
+        AlertDialog(
+            onDismissRequest = { showTokenDialog = false },
+            title = { Text("配置 GitHub 更新口令", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "私有仓库检查更新需填入 Fine-grained Token（仅勾选 Contents: Read-only 权限即可），口令仅保存在本机。",
+                        fontSize = 12.sp,
+                        color = ext.textMuted
+                    )
+                    OutlinedTextField(
+                        value = tokenDraft,
+                        onValueChange = { tokenDraft = it },
+                        label = { Text("GitHub 只读 Token") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        githubToken = tokenDraft.trim()
+                        prefs.setGitHubToken(githubToken)
+                        showTokenDialog = false
+                        Toast.makeText(context, "更新口令已保存", Toast.LENGTH_SHORT).show()
+                    }
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTokenDialog = false }) { Text("取消") }
+            }
+        )
     }
 
     // 直播源编辑弹窗

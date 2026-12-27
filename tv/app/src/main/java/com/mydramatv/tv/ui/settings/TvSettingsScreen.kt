@@ -10,6 +10,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -19,11 +20,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mydramatv.tv.data.ApiClient
+import com.mydramatv.tv.data.AppUpdater
 import com.mydramatv.tv.data.LocalPrefs
+import com.mydramatv.tv.data.TvReleaseUpdateInfo
 import com.mydramatv.tv.ui.components.TvActionButton
 import com.mydramatv.tv.ui.theme.TvColors
 import kotlinx.coroutines.launch
@@ -41,14 +45,21 @@ import kotlinx.coroutines.launch
 @Composable
 fun TvSettingsScreen(
     apiClient: ApiClient,
+    prefs: LocalPrefs,
     currentLiveUrl: String,
     currentVodSubUrl: String,
     onSaveLiveUrl: (String) -> Unit,
     onImportVodSub: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var liveInput by remember(currentLiveUrl) { mutableStateOf(currentLiveUrl) }
     var vodSubInput by remember(currentVodSubUrl) { mutableStateOf(currentVodSubUrl) }
+    var githubTokenInput by remember { mutableStateOf(prefs.getGitHubToken()) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var downloadingUpdate by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableIntStateOf(0) }
+    var latestRelease by remember { mutableStateOf<TvReleaseUpdateInfo?>(null) }
     var statusTip by remember { mutableStateOf("") }
 
     LazyColumn(
@@ -199,7 +210,90 @@ fun TvSettingsScreen(
             }
         }
 
-        // 4. 红果短剧匿名设备重置
+        // 4. 应用一键更新（直连 GitHub Releases，免 U 盘拷贝）
+        item(key = "settings_update") {
+            SettingsCard(title = "应用一键更新（直连 GitHub Releases）") {
+                Text(
+                    text = "无需自建后端接口。若仓库为私有，请填入 GitHub 只读口令（Contents: Read-only），仅保存在电视本机。",
+                    color = TvColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = githubTokenInput,
+                    onValueChange = { githubTokenInput = it },
+                    singleLine = true,
+                    placeholder = {
+                        Text("可选：粘贴 GitHub 只读 Token（公开仓库可留空）", color = TvColors.TextMuted, fontSize = 13.sp)
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = TvColors.TextPrimary,
+                        unfocusedTextColor = TvColors.TextPrimary,
+                        focusedContainerColor = TvColors.BgSurfaceElevated,
+                        unfocusedContainerColor = TvColors.BgCanvas,
+                        focusedBorderColor = TvColors.BorderFocus,
+                        unfocusedBorderColor = TvColors.BorderSubtle
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TvActionButton(
+                        label = if (checkingUpdate) "检查中..." else "检查最新 TV 版",
+                        icon = Icons.Rounded.SystemUpdate,
+                        primary = true,
+                        onClick = {
+                            if (!checkingUpdate && !downloadingUpdate) {
+                                prefs.setGitHubToken(githubTokenInput)
+                                scope.launch {
+                                    checkingUpdate = true
+                                    runCatching {
+                                        AppUpdater.checkLatestRelease(token = githubTokenInput)
+                                    }.onSuccess { info ->
+                                        latestRelease = info
+                                        val sizeMb = String.format("%.1f MB", info.assetSizeBytes / (1024.0 * 1024.0))
+                                        statusTip = "发现新版：${info.assetName}（$sizeMb）"
+                                    }.onFailure { err ->
+                                        statusTip = err.message ?: "检查更新失败"
+                                    }
+                                    checkingUpdate = false
+                                }
+                            }
+                        }
+                    )
+                    if (latestRelease != null) {
+                        TvActionButton(
+                            label = if (downloadingUpdate) "下载中 $downloadProgress%" else "立即下载并安装",
+                            icon = Icons.Rounded.CloudDownload,
+                            primary = false,
+                            onClick = {
+                                val target = latestRelease ?: return@TvActionButton
+                                if (!downloadingUpdate) {
+                                    scope.launch {
+                                        downloadingUpdate = true
+                                        downloadProgress = 0
+                                        runCatching {
+                                            AppUpdater.downloadAndInstall(
+                                                context = context,
+                                                info = target,
+                                                token = githubTokenInput,
+                                                onProgress = { pct -> downloadProgress = pct }
+                                            )
+                                        }.onFailure { err ->
+                                            statusTip = err.message ?: "下载安装失败"
+                                        }
+                                        downloadingUpdate = false
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5. 红果短剧匿名设备重置
         item(key = "settings_hg") {
             SettingsCard(title = "红果短剧协议维护") {
                 Text(

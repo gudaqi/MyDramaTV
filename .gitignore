@@ -4,6 +4,13 @@ android/build/
 android/app/build/
 android/app/libs/*.aar
 android/local.properties
+tv/.gradle/
+tv/build/
+tv/app/build/
+tv/app/libs/*.aar
+tv/local.properties
+scripts/.adb/
+scripts/.cache/
 *.iml
 .idea/
 

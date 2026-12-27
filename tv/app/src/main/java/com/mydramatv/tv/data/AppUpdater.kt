@@ -1,0 +1,183 @@
+package com.mydramatv.tv.data
+
+import android.content.Context
+import android.content.Intent
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+/**
+ * TV 版 GitHub Release 更新包元数据模型。
+ */
+data class TvReleaseUpdateInfo(
+    val tagName: String,
+    val releaseName: String,
+    val publishedAt: String,
+    val assetName: String,
+    val assetSizeBytes: Long,
+    val apiAssetUrl: String,
+    val browserDownloadUrl: String
+)
+
+/**
+ * TV 版免自建后端接口的应用更新器：
+ * 直接通过 GitHub 官方 Releases API 检查并流式下载最新 TV APK（tag: latest-tv），
+ * 兼容公开仓库与私有仓库，下载后自动通过 FileProvider 拉起电视系统安装器。
+ */
+object AppUpdater {
+
+    const val DEFAULT_REPO = "gudaqi/MyDramaTV"
+    const val TV_RELEASE_TAG = "latest-tv"
+
+    private val client: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    /**
+     * 查询 GitHub TV 最新 Release 下的 APK 安装包信息。
+     *
+     * @param repo GitHub 仓库路径（如 "gudaqi/MyDramaTV"）
+     * @param tag Release 标签名（TV 版为 "latest-tv"）
+     * @param token 可选只读 GitHub Token（私有仓库必填，公开仓库可留空）
+     * @return 解析成功的 TvReleaseUpdateInfo
+     * @throws IOException 网络异常、私有仓库未填口令或未找到 APK 时抛出
+     */
+    suspend fun checkLatestRelease(
+        repo: String = DEFAULT_REPO,
+        tag: String = TV_RELEASE_TAG,
+        token: String = ""
+    ): TvReleaseUpdateInfo = withContext(Dispatchers.IO) {
+        val url = "https://api.github.com/repos/$repo/releases/tags/$tag"
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "MyDramaTV-TV-Updater")
+        if (token.isNotBlank()) {
+            reqBuilder.header("Authorization", "Bearer ${token.trim()}")
+        }
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+            val bodyStr = resp.body?.string().orEmpty()
+            if (resp.code == 404 || resp.code == 401 || resp.code == 403) {
+                if (token.isBlank()) {
+                    throw IOException("当前仓库为私有仓库，请先填写 GitHub 只读口令（Contents: Read）再检查更新")
+                }
+                throw IOException("鉴权失败或未找到 TV 发布记录（HTTP ${resp.code}）")
+            }
+            if (!resp.isSuccessful) {
+                throw IOException("检查更新失败（HTTP ${resp.code}）")
+            }
+            val json = JSONObject(bodyStr)
+            val assets = json.optJSONArray("assets")
+                ?: throw IOException("当前发布版本暂未包含 APK 安装包")
+            var chosen: JSONObject? = null
+            for (i in 0 until assets.length()) {
+                val obj = assets.optJSONObject(i) ?: continue
+                if (obj.optString("name").endsWith(".apk", ignoreCase = true)) {
+                    chosen = obj
+                    break
+                }
+            }
+            val asset = chosen ?: throw IOException("未在 Release 中找到 TV .apk 文件")
+            TvReleaseUpdateInfo(
+                tagName = json.optString("tag_name"),
+                releaseName = json.optString("name"),
+                publishedAt = json.optString("published_at"),
+                assetName = asset.optString("name"),
+                assetSizeBytes = asset.optLong("size", 0L),
+                apiAssetUrl = asset.optString("url"),
+                browserDownloadUrl = asset.optString("browser_download_url")
+            )
+        }
+    }
+
+    /**
+     * 流式下载 TV APK 到缓存目录（cacheDir/updates/），并在下载完毕后拉起系统安装界面。
+     *
+     * @param context Android 上下文
+     * @param info 更新包元数据
+     * @param token 可选只读 GitHub Token
+     * @param onProgress 下载进度回调（0..100）
+     * @throws IOException 下载或写入文件失败时抛出
+     */
+    suspend fun downloadAndInstall(
+        context: Context,
+        info: TvReleaseUpdateInfo,
+        token: String = "",
+        onProgress: (Int) -> Unit
+    ) {
+        val apkFile = withContext(Dispatchers.IO) {
+            val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+            dir.listFiles()?.forEach { it.delete() }
+            val targetFile = File(dir, info.assetName.ifEmpty { "update-tv.apk" })
+
+            val reqBuilder = if (token.isNotBlank() && info.apiAssetUrl.isNotEmpty()) {
+                Request.Builder()
+                    .url(info.apiAssetUrl)
+                    .header("Accept", "application/octet-stream")
+                    .header("Authorization", "Bearer ${token.trim()}")
+                    .header("User-Agent", "MyDramaTV-TV-Updater")
+            } else {
+                Request.Builder()
+                    .url(info.browserDownloadUrl)
+                    .header("User-Agent", "MyDramaTV-TV-Updater")
+            }
+
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw IOException("安装包下载失败（HTTP ${resp.code}）")
+                }
+                val body = resp.body ?: throw IOException("服务器返回空安装包")
+                val total = if (body.contentLength() > 0L) body.contentLength() else info.assetSizeBytes
+                var downloaded = 0L
+                var lastPct = -1
+                body.byteStream().use { input ->
+                    FileOutputStream(targetFile).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            output.write(buf, 0, read)
+                            downloaded += read
+                            if (total > 0L) {
+                                val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    onProgress(pct)
+                                }
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+            }
+            onProgress(100)
+            targetFile
+        }
+
+        withContext(Dispatchers.Main) {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(intent)
+        }
+    }
+}
