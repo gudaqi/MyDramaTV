@@ -99,7 +99,17 @@ function Download-LatestReleaseApk([string]$repoName, [string]$tagName, [string]
         }
         Invoke-WebRequest -Uri $asset.url -Headers $dlHeaders -OutFile $outApk -UseBasicParsing
     } else {
-        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $outApk -UseBasicParsing
+        $mirrorOk = $false
+        foreach ($prefix in @("https://gh-proxy.org/", "https://hk.gh-proxy.org/", "")) {
+            try {
+                Invoke-WebRequest -Uri "$prefix$($asset.browser_download_url)" -OutFile $outApk -UseBasicParsing
+                $mirrorOk = $true
+                break
+            } catch {}
+        }
+        if (-not $mirrorOk) {
+            throw "下载安装包失败，请检查网络后重试。"
+        }
     }
     return $outApk
 }

@@ -36,6 +36,15 @@ object AppUpdater {
     const val DEFAULT_REPO = "gudaqi/MyDramaTV"
     const val ANDROID_RELEASE_TAG = "latest"
 
+    /**
+     * 公开仓库下载加速镜像前缀列表（仅在未传私有 Token 时使用，保障私密口令绝不经过第三方）。
+     */
+    private val PUBLIC_DOWNLOAD_MIRRORS = listOf(
+        "https://gh-proxy.org/",
+        "https://hk.gh-proxy.org/",
+        ""
+    )
+
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS)
@@ -123,45 +132,65 @@ object AppUpdater {
             dir.listFiles()?.forEach { it.delete() }
             val targetFile = File(dir, info.assetName.ifEmpty { "update.apk" })
 
-            val reqBuilder = if (token.isNotBlank() && info.apiAssetUrl.isNotEmpty()) {
-                Request.Builder()
-                    .url(info.apiAssetUrl)
-                    .header("Accept", "application/octet-stream")
-                    .header("Authorization", "Bearer ${token.trim()}")
-                    .header("User-Agent", "MyDramaTV-Updater")
+            val candidateRequests: List<Request> = if (token.isNotBlank() && info.apiAssetUrl.isNotEmpty()) {
+                listOf(
+                    Request.Builder()
+                        .url(info.apiAssetUrl)
+                        .header("Accept", "application/octet-stream")
+                        .header("Authorization", "Bearer ${token.trim()}")
+                        .header("User-Agent", "MyDramaTV-Updater")
+                        .build()
+                )
             } else {
-                Request.Builder()
-                    .url(info.browserDownloadUrl)
-                    .header("User-Agent", "MyDramaTV-Updater")
+                PUBLIC_DOWNLOAD_MIRRORS.map { prefix ->
+                    Request.Builder()
+                        .url(prefix + info.browserDownloadUrl)
+                        .header("User-Agent", "MyDramaTV-Updater")
+                        .build()
+                }
             }
 
-            client.newCall(reqBuilder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw IOException("安装包下载失败（HTTP ${resp.code}）")
-                }
-                val body = resp.body ?: throw IOException("服务器返回空安装包")
-                val total = if (body.contentLength() > 0L) body.contentLength() else info.assetSizeBytes
-                var downloaded = 0L
-                var lastPct = -1
-                body.byteStream().use { input ->
-                    FileOutputStream(targetFile).use { output ->
-                        val buf = ByteArray(16 * 1024)
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read <= 0) break
-                            output.write(buf, 0, read)
-                            downloaded += read
-                            if (total > 0L) {
-                                val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
-                                if (pct != lastPct) {
-                                    lastPct = pct
-                                    onProgress(pct)
+            var lastErr: Exception? = null
+            var downloadedOk = false
+            for (req in candidateRequests) {
+                try {
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            throw IOException("安装包下载失败（HTTP ${resp.code}）")
+                        }
+                        val body = resp.body ?: throw IOException("服务器返回空安装包")
+                        val total = if (body.contentLength() > 0L) body.contentLength() else info.assetSizeBytes
+                        var downloaded = 0L
+                        var lastPct = -1
+                        body.byteStream().use { input ->
+                            FileOutputStream(targetFile).use { output ->
+                                val buf = ByteArray(32 * 1024)
+                                while (true) {
+                                    val read = input.read(buf)
+                                    if (read <= 0) break
+                                    output.write(buf, 0, read)
+                                    downloaded += read
+                                    if (total > 0L) {
+                                        val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                                        if (pct != lastPct) {
+                                            lastPct = pct
+                                            onProgress(pct)
+                                        }
+                                    }
                                 }
+                                output.flush()
                             }
                         }
-                        output.flush()
                     }
+                    downloadedOk = true
+                    break
+                } catch (e: Exception) {
+                    lastErr = e
+                    targetFile.delete()
                 }
+            }
+            if (!downloadedOk) {
+                throw lastErr ?: IOException("安装包下载失败，请检查网络后重试")
             }
             onProgress(100)
             targetFile
