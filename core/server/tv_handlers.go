@@ -463,8 +463,94 @@ func (s *Server) handleTVCategory(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// normalizeSearchText 将标题或搜索词做小写与去空白/常见标点规范化，用于准确计算搜片相关性。
+// 参数：
+//   - s: 原始文本
+//
+// 返回值：
+//   - string: 规范化后的连续小写文本
+func normalizeSearchText(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" {
+		return ""
+	}
+	replacer := strings.NewReplacer(
+		" ", "", "\t", "", "　", "",
+		"·", "", "：", "", ":", "", "—", "", "-", "",
+		"（", "", "）", "", "(", "", ")", "",
+		"《", "", "》", "", "“", "", "”", "", "!", "", "！", "", "?", "", "？", "",
+	)
+	return replacer.Replace(s)
+}
+
+// scoreSearchRelevance 计算单条影视搜索结果与关键词的相关性分值，确保精确/前缀/包含匹配的片源稳居前排，
+// 避免采集站返回的无关杂片或解说把用户真正搜索的剧集挤到后面。
+// 参数：
+//   - item: 影视条目 DTO
+//   - rawQuery: 用户输入的原始搜索词
+//   - normQuery: 规范化后的搜索词
+//
+// 返回值：
+//   - int: 相关性分值（越高越靠前，0 表示完全无关）
+func scoreSearchRelevance(item tvVodDTO, rawQuery, normQuery string) int {
+	normTitle := normalizeSearchText(item.Title)
+	if normTitle == "" || normQuery == "" {
+		return 0
+	}
+
+	score := 0
+	switch {
+	case normTitle == normQuery:
+		score = 1000
+	case strings.HasPrefix(normTitle, normQuery):
+		// 片名越接近搜索词长度分值越高，正片排在衍生片前面
+		extra := len([]rune(normTitle)) - len([]rune(normQuery))
+		score = 850 - min(extra*8, 120)
+	case strings.Contains(normTitle, normQuery):
+		extra := len([]rune(normTitle)) - len([]rune(normQuery))
+		score = 680 - min(extra*5, 120)
+	default:
+		// 多关键词拆词匹配（如空格分隔的多个词均在片名中）
+		tokens := strings.Fields(strings.ToLower(rawQuery))
+		if len(tokens) > 1 {
+			allMatch := true
+			for _, tk := range tokens {
+				if nt := normalizeSearchText(tk); nt != "" && !strings.Contains(normTitle, nt) {
+					allMatch = false
+					break
+				}
+			}
+			if allMatch {
+				score = 450
+			}
+		}
+		// 演员或导演匹配（方便用户按明星搜片）
+		if score == 0 {
+			normActor := normalizeSearchText(item.Actor)
+			normDirector := normalizeSearchText(item.Director)
+			if strings.Contains(normActor, normQuery) || strings.Contains(normDirector, normQuery) {
+				score = 220
+			}
+		}
+	}
+
+	if score == 0 {
+		return 0
+	}
+
+	// 正片优先于电影解说/预告片/花絮，有封面优先
+	if strings.Contains(item.TypeName, "解说") || strings.Contains(item.Title, "解说") ||
+		strings.Contains(item.Title, "预告") {
+		score -= 90
+	}
+	if item.CoverURL != "" {
+		score += 15
+	}
+	return score
+}
+
 // handleTVSearch 全站极速并发搜片：所有健康站点同时并发请求，单站 3 秒截断、总耗时不超过 3.5 秒，
-// 并启用 3 分钟关键词缓存，避免慢站/死站拖累搜索速度。
+// 并按标题/演员相关性智能排序、过滤无关杂片，启用 3 分钟关键词缓存。
 // 参数：
 //   - w: HTTP 响应写入器
 //   - r: HTTP 请求对象（查询参数 q）
@@ -572,16 +658,45 @@ func (s *Server) handleTVSearch(w http.ResponseWriter, r *http.Request) {
 	case <-totalCtx.Done():
 	}
 
-	// 按站点响应速度从快到慢排序，让最快的片源排在最前面
+	// 汇总所有站点命中并按相关性优先、站点速度次之进行排序，同时剔除采集站返回的无关杂片
+	normQ := normalizeSearchText(q)
+	type rankedItem struct {
+		dto     tvVodDTO
+		score   int
+		elapsed time.Duration
+	}
+
 	mu.Lock()
-	sort.Slice(hits, func(i, j int) bool {
-		return hits[i].elapsed < hits[j].elapsed
-	})
-	items := make([]tvVodDTO, 0, 64)
+	ranked := make([]rankedItem, 0, 64)
+	fallback := make([]rankedItem, 0, 16)
 	for _, h := range hits {
-		items = append(items, h.items...)
+		for _, it := range h.items {
+			sc := scoreSearchRelevance(it, q, normQ)
+			entry := rankedItem{dto: it, score: sc, elapsed: h.elapsed}
+			if sc > 0 {
+				ranked = append(ranked, entry)
+			} else if len(fallback) < 20 {
+				fallback = append(fallback, entry)
+			}
+		}
 	}
 	mu.Unlock()
+
+	targetList := ranked
+	if len(targetList) == 0 {
+		targetList = fallback
+	}
+	sort.SliceStable(targetList, func(i, j int) bool {
+		if targetList[i].score != targetList[j].score {
+			return targetList[i].score > targetList[j].score
+		}
+		return targetList[i].elapsed < targetList[j].elapsed
+	})
+
+	items := make([]tvVodDTO, 0, len(targetList))
+	for _, rItem := range targetList {
+		items = append(items, rItem.dto)
+	}
 
 	if len(items) > 0 {
 		s.searchMu.Lock()
