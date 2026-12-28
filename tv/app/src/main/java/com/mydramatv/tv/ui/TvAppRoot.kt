@@ -38,8 +38,8 @@ import com.mydramatv.tv.ui.search.TvSearchScreen
 import com.mydramatv.tv.ui.settings.TvSettingsScreen
 import com.mydramatv.tv.ui.theme.MyDramaTvTheme
 import com.mydramatv.tv.ui.theme.TvColors
-import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 拾光 TV 应用根容器：
@@ -127,47 +127,80 @@ fun TvAppRoot(baseUrl: String) {
     }
 
     /**
-     * 加载首页所需的安全影视站点（首站失败自动顺延下一个健康站点）、推荐片单与红果热门短剧。
+     * 三路并发解耦加载 TV 首页：前 3 个影视站点并发竞速（谁先返回立刻上屏），
+     * 与红果热门短剧完全独立，绝不互相阻塞或卡死转圈。
      */
     fun loadHomeData() {
-        scope.launch {
-            homeLoading = true
-            homeError = ""
+        homeLoading = homeVodItems.isEmpty() && homeDramaItems.isEmpty()
+        homeError = ""
+
+        val vodJob = scope.launch {
             runCatching {
-                // 若用户已配置过外部 TVBox 订阅，先自动挂载
                 if (vodSubUrl.isNotEmpty()) {
-                    runCatching { apiClient.tvLoadConfig(vodSubUrl) }
+                    withTimeoutOrNull(5000L) { runCatching { apiClient.tvLoadConfig(vodSubUrl) } }
                 }
-                val loadedSites = apiClient.tvSites()
+                val loadedSites = withTimeoutOrNull(5000L) { apiClient.tvSites() }.orEmpty()
                 sites = loadedSites
                 val orderedSites = buildList {
                     loadedSites.firstOrNull { it.key == activeSiteKey }?.let { add(it) }
                     loadedSites.forEach { if (it.key != activeSiteKey) add(it) }
                 }
 
-                val dramaDeferred = async {
-                    runCatching { apiClient.hgDiscover() }.getOrNull()
+                var applied = false
+                val raceJobs = orderedSites.take(3).map { site ->
+                    launch {
+                        val vodHome = withTimeoutOrNull(6500L) {
+                            runCatching { apiClient.tvHome(site.key) }.getOrNull()
+                        }
+                        if (!applied && vodHome != null && vodHome.items.any { it.coverUrl.isNotEmpty() }) {
+                            applied = true
+                            activeSiteKey = site.key
+                            homeVodCategories = vodHome.categories
+                            homeVodItems = vodHome.items
+                            homeLoading = false
+                        }
+                    }
                 }
+                raceJobs.forEach { it.join() }
 
-                for (site in orderedSites.take(4)) {
-                    val vodHome = runCatching { apiClient.tvHome(site.key) }.getOrNull()
-                    if (vodHome != null && vodHome.items.any { it.coverUrl.isNotEmpty() }) {
-                        activeSiteKey = site.key
-                        homeVodCategories = vodHome.categories
-                        homeVodItems = vodHome.items
-                        break
+                if (!applied) {
+                    for (site in orderedSites.drop(3).take(2)) {
+                        val vodHome = withTimeoutOrNull(6000L) {
+                            runCatching { apiClient.tvHome(site.key) }.getOrNull()
+                        }
+                        if (vodHome != null && vodHome.items.any { it.coverUrl.isNotEmpty() }) {
+                            activeSiteKey = site.key
+                            homeVodCategories = vodHome.categories
+                            homeVodItems = vodHome.items
+                            homeLoading = false
+                            break
+                        }
                     }
                 }
                 if (activeSiteKey.isEmpty()) {
                     activeSiteKey = orderedSites.firstOrNull()?.key.orEmpty()
                 }
-
-                val dramaPage = dramaDeferred.await()
-                if (dramaPage != null) {
-                    homeDramaItems = dramaPage.items
-                }
             }.onFailure { err ->
-                homeError = err.message ?: "初始化数据失败"
+                if (homeVodItems.isEmpty() && homeDramaItems.isEmpty()) {
+                    homeError = err.message ?: "初始化数据失败"
+                }
+            }
+        }
+
+        val dramaJob = scope.launch {
+            val dramaPage = withTimeoutOrNull(6500L) {
+                runCatching { apiClient.hgDiscover() }.getOrNull()
+            }
+            if (dramaPage != null && dramaPage.items.isNotEmpty()) {
+                homeDramaItems = dramaPage.items
+                homeLoading = false
+            }
+        }
+
+        scope.launch {
+            withTimeoutOrNull(7500L) {
+                vodJob.join()
+                dramaJob.join()
             }
             homeLoading = false
         }

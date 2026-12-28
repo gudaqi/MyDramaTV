@@ -39,8 +39,8 @@ import com.mydramatv.android.ui.HomeTabState
 import com.mydramatv.android.ui.LiveTabState
 import com.mydramatv.android.ui.components.formatDurationMs
 import com.mydramatv.android.ui.theme.*
-import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 手机版全新「精选首页」：
@@ -103,74 +103,111 @@ fun HomeDiscoverScreen(
     }
 
     /**
-     * 并发加载首页安全影视站点推荐（单站失败自动顺延下一个健康站点）、红果热门短剧与直播频道分组（自动尝试备用源）。
+     * 三路完全解耦并发加载首页（影视多站竞速 + 红果短剧 + 电视直播）：
+     * - 任意一路率先返回即刻上屏结束全屏转圈，彻底杜绝某一路慢站或直播源拖死整个精选首页；
+     * - 影视推荐同时并发请求前 3 个站点，谁最快返回带封面片单立即采用。
      */
     fun loadHomeData(isPull: Boolean) {
-        scope.launch {
-            if (isPull) refreshing = true else loading = true
-            errorMsg = ""
-            try {
-                val sitesDeferred = async { runCatching { api.tvSites() }.getOrDefault(emptyList()) }
-                val dramaDeferred = async { runCatching { api.hgDiscover() }.getOrNull() }
-                val liveDeferred = async {
-                    if (isPull || liveState.loadedLiveUrl != liveUrl || liveState.groups.isEmpty()) {
-                        val candidates = buildList {
-                            if (liveUrl.isNotEmpty()) add(liveUrl)
-                            LocalPrefs.PUBLIC_LIVE_PRESETS.forEach { (_, u) ->
-                                if (u.isNotEmpty() && u != liveUrl) add(u)
-                            }
-                        }
-                        var loaded: Pair<String, List<LiveGroup>>? = null
-                        for (candidate in candidates) {
-                            val res = runCatching { api.tvLoadLive(candidate, force = isPull) }.getOrNull()
-                            if (!res.isNullOrEmpty()) {
-                                loaded = candidate to res
-                                break
-                            }
-                        }
-                        loaded
-                    } else null
-                }
+        if (isPull) refreshing = true else if (state.vodItems.isEmpty() && state.dramaItems.isEmpty()) loading = true
+        errorMsg = ""
 
-                val sites = sitesDeferred.await()
-                val orderedSites = buildList {
-                    sites.firstOrNull { it.key == state.activeSiteKey }?.let { add(it) }
-                    sites.forEach { if (it.key != state.activeSiteKey) add(it) }
-                }
+        // 1. 影视推荐：前 3 站并发竞速，单站 6 秒截断，最快返回带封面片单立即上屏
+        val vodJob = scope.launch {
+            val sites = withTimeoutOrNull(5000L) {
+                runCatching { api.tvSites() }.getOrDefault(emptyList())
+            }.orEmpty()
+            val orderedSites = buildList {
+                sites.firstOrNull { it.key == state.activeSiteKey }?.let { add(it) }
+                sites.forEach { if (it.key != state.activeSiteKey) add(it) }
+            }
 
-                // 自动顺延尝试前 4 个站点，直到拿到带封面的真实片单，杜绝单站超时导致首页无图
-                for (site in orderedSites.take(4)) {
-                    val vodHome = runCatching { api.tvHome(site.key) }.getOrNull()
-                    if (vodHome != null && vodHome.items.any { it.coverUrl.isNotEmpty() }) {
+            var applied = false
+            // 并发竞速前 3 个健康站点，谁最先拿到带封面片单立刻渲染
+            val topCandidates = orderedSites.take(3)
+            val raceJobs = topCandidates.map { site ->
+                launch {
+                    val home = withTimeoutOrNull(6500L) {
+                        runCatching { api.tvHome(site.key) }.getOrNull()
+                    }
+                    if (!applied && home != null && home.items.any { it.coverUrl.isNotEmpty() }) {
+                        applied = true
                         state.activeSiteKey = site.key
-                        state.vodCategories = vodHome.categories
-                        state.vodItems = vodHome.items
+                        state.vodCategories = home.categories
+                        state.vodItems = home.items
+                        state.loaded = true
+                        loading = false
+                    }
+                }
+            }
+            raceJobs.forEach { it.join() }
+
+            // 若前 3 站均临时不可达，再补试剩余站点中的前 2 个
+            if (!applied) {
+                for (site in orderedSites.drop(3).take(2)) {
+                    val home = withTimeoutOrNull(6000L) {
+                        runCatching { api.tvHome(site.key) }.getOrNull()
+                    }
+                    if (home != null && home.items.any { it.coverUrl.isNotEmpty() }) {
+                        state.activeSiteKey = site.key
+                        state.vodCategories = home.categories
+                        state.vodItems = home.items
+                        state.loaded = true
+                        loading = false
                         break
                     }
                 }
+            }
+        }
 
-                dramaDeferred.await()?.let { page ->
-                    if (page.items.isNotEmpty()) state.dramaItems = page.items
-                }
+        // 2. 红果短剧：独立并发拉取，1 秒出数据即刻上屏，不被影视慢站阻塞
+        val dramaJob = scope.launch {
+            val page = withTimeoutOrNull(6500L) {
+                runCatching { api.hgDiscover() }.getOrNull()
+            }
+            if (page != null && page.items.isNotEmpty()) {
+                state.dramaItems = page.items
+                state.loaded = true
+                loading = false
+            }
+        }
 
-                liveDeferred.await()?.let { (usedUrl, groups) ->
-                    liveState.groups = groups
-                    liveState.loadedLiveUrl = usedUrl
-                    if (usedUrl != liveUrl) {
-                        onLiveUrlResolved(usedUrl)
+        // 3. 电视直播：后台静默异步加载（不阻塞首屏转圈），加载好后平滑出现「正在直播」区
+        scope.launch {
+            if (isPull || liveState.loadedLiveUrl != liveUrl || liveState.groups.isEmpty()) {
+                val candidates = buildList {
+                    if (liveUrl.isNotEmpty()) add(liveUrl)
+                    LocalPrefs.PUBLIC_LIVE_PRESETS.forEach { (_, u) ->
+                        if (u.isNotEmpty() && u != liveUrl) add(u)
                     }
                 }
-
-                if (state.vodItems.isEmpty() && state.dramaItems.isEmpty()) {
-                    errorMsg = "网络连接不稳定，请下拉刷新重试"
+                for (candidate in candidates) {
+                    val res = withTimeoutOrNull(7000L) {
+                        runCatching { api.tvLoadLive(candidate, force = isPull) }.getOrNull()
+                    }
+                    if (!res.isNullOrEmpty()) {
+                        liveState.groups = res
+                        liveState.loadedLiveUrl = candidate
+                        if (candidate != liveUrl) {
+                            onLiveUrlResolved(candidate)
+                        }
+                        break
+                    }
                 }
-                state.loaded = true
-            } catch (e: Exception) {
-                errorMsg = e.message ?: "加载失败，请下拉刷新重试"
-            } finally {
-                loading = false
-                refreshing = false
             }
+        }
+
+        // 收尾：只等待主内容（影视与短剧），最长不超过 7 秒必结束刷新动画
+        scope.launch {
+            withTimeoutOrNull(7500L) {
+                vodJob.join()
+                dramaJob.join()
+            }
+            if (state.vodItems.isEmpty() && state.dramaItems.isEmpty()) {
+                errorMsg = "当前网络较慢，请下拉刷新重试"
+            }
+            state.loaded = true
+            loading = false
+            refreshing = false
         }
     }
 
