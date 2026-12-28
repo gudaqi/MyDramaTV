@@ -7,7 +7,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -46,7 +48,10 @@ fun TvLibraryScreen(
     var selectedCatId by remember(activeSiteKey, initialCategoryId) {
         mutableStateOf(initialCategoryId.orEmpty())
     }
+    var selectedArea by remember(activeSiteKey) { mutableStateOf("") }
     var items by remember { mutableStateOf<List<VodItem>>(emptyList()) }
+    val catRowState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
     var page by remember { mutableIntStateOf(1) }
     var hasMore by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
@@ -61,6 +66,9 @@ fun TvLibraryScreen(
         scope.launch {
             loading = true
             errorMsg = ""
+            selectedArea = ""
+            runCatching { catRowState.scrollToItem(0) }
+            runCatching { gridState.scrollToItem(0) }
             runCatching {
                 apiClient.tvHome(siteKey)
             }.onSuccess { home ->
@@ -94,6 +102,7 @@ fun TvLibraryScreen(
     fun selectCategory(catId: String) {
         if (activeSiteKey.isEmpty()) return
         selectedCatId = catId
+        selectedArea = ""
         if (catId.isEmpty()) {
             loadSiteHome(activeSiteKey, "")
             return
@@ -101,6 +110,9 @@ fun TvLibraryScreen(
         scope.launch {
             loading = true
             errorMsg = ""
+            selectedArea = ""
+            runCatching { catRowState.scrollToItem(0) }
+            runCatching { gridState.scrollToItem(0) }
             runCatching {
                 apiClient.tvCategory(activeSiteKey, catId, 1)
             }.onSuccess { res ->
@@ -181,10 +193,11 @@ fun TvLibraryScreen(
             }
         }
 
-        // 安全分类筛选行
+        // 安全分类筛选行（切站点自动滚回最左）
         if (categories.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
             LazyRow(
+                state = catRowState,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(vertical = 2.dp)
             ) {
@@ -200,6 +213,35 @@ fun TvLibraryScreen(
                         label = cat.name,
                         selected = selectedCatId == cat.id,
                         onClick = { selectCategory(cat.id) }
+                    )
+                }
+            }
+        }
+
+        // 真实地区/国家筛选行（由当前片单真实 area 字段提取）
+        val availableAreas = remember(items) { extractTvVodAreas(items) }
+        val displayItems = remember(items, selectedArea) {
+            if (selectedArea.isEmpty()) items
+            else items.filter { normalizeTvVodArea(it.area) == selectedArea }
+        }
+        if (availableAreas.size >= 2) {
+            Spacer(Modifier.height(8.dp))
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(vertical = 2.dp)
+            ) {
+                item(key = "tv_area_all") {
+                    TvFilterChip(
+                        label = "全部地区",
+                        selected = selectedArea.isEmpty(),
+                        onClick = { selectedArea = "" }
+                    )
+                }
+                itemsIndexed(items = availableAreas, key = { idx, a -> "tv_area_${a}_$idx" }) { _, area ->
+                    TvFilterChip(
+                        label = area,
+                        selected = selectedArea == area,
+                        onClick = { selectedArea = area }
                     )
                 }
             }
@@ -221,6 +263,7 @@ fun TvLibraryScreen(
             )
             else -> {
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Adaptive(minSize = 152.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -228,7 +271,7 @@ fun TvLibraryScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     gridItemsIndexed(
-                        items = items,
+                        items = displayItems,
                         key = { idx, vod -> "${vod.siteKey}_${vod.id}_$idx" }
                     ) { index, vod ->
                         // 浏览到倒数第 10 张卡片时自动触发下一页加载
@@ -271,4 +314,45 @@ fun TvLibraryScreen(
             }
         }
     }
+}
+
+/**
+ * 将 TV 端影片原始地区字段归一化为简洁国家/地区名。
+ *
+ * @param raw 原始 area 字段
+ * @return 归一化后的国家/地区短名
+ */
+private fun normalizeTvVodArea(raw: String): String {
+    val first = raw.split(",", "，", "/", " ", "　").firstOrNull()?.trim().orEmpty()
+    if (first.isEmpty() || first == "未知" || first == "其他" || first == "其它") return ""
+    return when {
+        first.contains("大陆") || first == "内地" || first == "中国" || first == "国产" -> "大陆"
+        first.contains("香港") || first == "港台" -> "香港"
+        first.contains("台湾") -> "台湾"
+        first.contains("美国") || first == "欧美" -> "美国"
+        first.contains("韩国") -> "韩国"
+        first.contains("日本") -> "日本"
+        first.contains("英国") -> "英国"
+        first.contains("泰国") -> "泰国"
+        first.contains("法国") -> "法国"
+        first.contains("印度") -> "印度"
+        else -> first
+    }
+}
+
+/**
+ * 从当前片单中提取出现过的真实国家/地区筛选标签（按频次降序）。
+ *
+ * @param items 当前片单列表
+ * @return 国家/地区标签列表
+ */
+private fun extractTvVodAreas(items: List<VodItem>): List<String> {
+    val counts = linkedMapOf<String, Int>()
+    items.forEach { item ->
+        val area = normalizeTvVodArea(item.area)
+        if (area.isNotEmpty()) {
+            counts[area] = (counts[area] ?: 0) + 1
+        }
+    }
+    return counts.entries.sortedByDescending { it.value }.map { it.key }.take(12)
 }

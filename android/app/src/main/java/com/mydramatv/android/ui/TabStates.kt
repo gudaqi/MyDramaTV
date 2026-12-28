@@ -67,11 +67,13 @@ class VodTabState {
     var categories by mutableStateOf<List<VodCategory>>(emptyList())
     var activeCatId by mutableStateOf("")
     var pendingCatId by mutableStateOf("")
+    var activeArea by mutableStateOf("")
     var items by mutableStateOf<List<VodItem>>(emptyList())
     var catPage by mutableIntStateOf(1)
     var catHasMore by mutableStateOf(false)
     var searchQuery by mutableStateOf("")
     var isSearching by mutableStateOf(false)
     var loadedHomeKey by mutableStateOf("")
+    val catRowState: LazyListState = LazyListState()
     val gridState: LazyGridState = LazyGridState()
 }

@@ -91,9 +91,14 @@ fun VodScreen(
             state.categories = res.categories
             state.items = res.items
             state.activeCatId = ""
+            state.activeArea = ""
             state.catPage = 1
             state.catHasMore = false
             state.loadedHomeKey = siteKey
+            if (!isPull) {
+                runCatching { state.catRowState.scrollToItem(0) }
+                runCatching { state.gridState.scrollToItem(0) }
+            }
             if (state.items.isEmpty()) errorMsg = "该站点暂无推荐影片，可切换其他站点或搜索"
         } catch (e: Exception) {
             errorMsg = e.message ?: "站点连接超时，请切换上方其他站点"
@@ -110,6 +115,7 @@ fun VodScreen(
             } else {
                 loading = true
                 state.items = emptyList()
+                state.activeArea = ""
             }
             errorMsg = ""
         } else {
@@ -274,7 +280,13 @@ fun VodScreen(
                         onClick = {
                             state.isSearching = false
                             state.activeSiteKey = site.key
-                            scope.launch { loadHome(site.key, false) }
+                            state.activeCatId = ""
+                            state.activeArea = ""
+                            scope.launch {
+                                runCatching { state.catRowState.scrollToItem(0) }
+                                runCatching { state.gridState.scrollToItem(0) }
+                                loadHome(site.key, false)
+                            }
                         }
                     )
                 }
@@ -282,9 +294,10 @@ fun VodScreen(
             HorizontalDivider(color = ext.divider, thickness = 0.5.dp)
         }
 
-        // 分类筛选药丸条
+        // 分类筛选药丸条（绑定 catRowState，切渠道时自动复位回最左侧）
         if (!state.isSearching && state.categories.isNotEmpty()) {
             LazyRow(
+                state = state.catRowState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.background)
@@ -348,6 +361,39 @@ fun VodScreen(
                         color = ext.accent,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        }
+
+        // 从当前片单真实 area 字段动态提取国家/地区筛选条（绝不捏造空地区）
+        val availableAreas = remember(state.items) {
+            extractVodAreas(state.items)
+        }
+        val filteredItems = remember(state.items, state.activeArea) {
+            if (state.activeArea.isEmpty()) state.items
+            else state.items.filter { normalizeVodArea(it.area) == state.activeArea }
+        }
+        if (availableAreas.size >= 2) {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
+                    .padding(start = 10.dp, end = 10.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                item(key = "area_all") {
+                    ElegantPillChip(
+                        text = "全部地区",
+                        selected = state.activeArea.isEmpty(),
+                        onClick = { state.activeArea = "" }
+                    )
+                }
+                rowItemsIndexed(availableAreas, key = { idx, a -> "area_${a}_$idx" }) { _, area ->
+                    ElegantPillChip(
+                        text = area,
+                        selected = state.activeArea == area,
+                        onClick = { state.activeArea = area }
                     )
                 }
             }
@@ -434,7 +480,7 @@ fun VodScreen(
                         }
 
                         gridItemsIndexed(
-                            items = state.items,
+                            items = filteredItems,
                             key = { idx, it -> "${it.siteKey}:${it.id}:$idx" }
                         ) { _, vod ->
                             VodPosterCard(
@@ -568,4 +614,48 @@ private fun VodPosterCard(
             )
         }
     }
+}
+
+/**
+ * 将影视站点返回的原始地区/国家文本规范化（如「中国大陆 / 内地」统一归为「大陆」）。
+ *
+ * @param raw 原始 area 字段
+ * @return 规范化后的单个国家/地区短名，空或无意义返回空字符串
+ */
+private fun normalizeVodArea(raw: String): String {
+    val first = raw.split(",", "，", "/", " ", "　").firstOrNull()?.trim().orEmpty()
+    if (first.isEmpty() || first == "未知" || first == "其他" || first == "其它") return ""
+    return when {
+        first.contains("大陆") || first == "内地" || first == "中国" || first == "国产" -> "大陆"
+        first.contains("香港") || first == "港台" -> "香港"
+        first.contains("台湾") -> "台湾"
+        first.contains("美国") || first == "欧美" -> "美国"
+        first.contains("韩国") -> "韩国"
+        first.contains("日本") -> "日本"
+        first.contains("英国") -> "英国"
+        first.contains("泰国") -> "泰国"
+        first.contains("法国") -> "法国"
+        first.contains("印度") -> "印度"
+        else -> first
+    }
+}
+
+/**
+ * 从当前已加载的真实影片列表中按出现频次提取去重后的国家/地区选项列表。
+ *
+ * @param items 当前片单列表
+ * @return 按影片数量降序排列的地区名称列表
+ */
+private fun extractVodAreas(items: List<VodItem>): List<String> {
+    val counts = linkedMapOf<String, Int>()
+    items.forEach { item ->
+        val area = normalizeVodArea(item.area)
+        if (area.isNotEmpty()) {
+            counts[area] = (counts[area] ?: 0) + 1
+        }
+    }
+    return counts.entries
+        .sortedByDescending { it.value }
+        .map { it.key }
+        .take(12)
 }
