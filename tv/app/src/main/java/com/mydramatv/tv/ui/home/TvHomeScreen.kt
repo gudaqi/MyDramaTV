@@ -97,12 +97,17 @@ fun TvHomeScreen(
         }
     }
 
-    // 精选 Hero 列表：优先使用有封面的真实影视推荐，不足时补充红果热门短剧
+    // 精选 Hero 列表：优先使用有封面的真实影视推荐，影视暂空时自动兜底展示红果热门短剧（绝不空白）
     val heroVods = remember(vodItems) {
         vodItems.filter { it.coverUrl.isNotEmpty() }.take(5)
     }
-    var activeHeroIdx by remember(heroVods.size) { mutableIntStateOf(0) }
-    val safeHeroIdx = if (heroVods.isNotEmpty()) activeHeroIdx.coerceIn(0, heroVods.lastIndex) else 0
+    val heroFallbackDramas = remember(dramaItems, heroVods) {
+        if (heroVods.isNotEmpty()) emptyList()
+        else dramaItems.filter { it.coverUrl.isNotEmpty() }.take(5)
+    }
+    val heroCount = if (heroVods.isNotEmpty()) heroVods.size else heroFallbackDramas.size
+    var activeHeroIdx by remember(heroCount) { mutableIntStateOf(0) }
+    val safeHeroIdx = if (heroCount > 0) activeHeroIdx.coerceIn(0, heroCount - 1) else 0
 
     // 直播分组筛选
     var selectedLiveGroup by remember { mutableStateOf("全部") }
@@ -152,7 +157,7 @@ fun TvHomeScreen(
             )
         }
 
-        // 2. Hero 巨幅沉浸式推荐区
+        // 2. Hero 巨幅沉浸式推荐区（影视优先，无影视时自动展示红果热门短剧）
         if (heroVods.isNotEmpty()) {
             item(key = "hero_banner") {
                 val activeVod = heroVods[safeHeroIdx]
@@ -164,6 +169,35 @@ fun TvHomeScreen(
                     onSelectHeroIndex = { idx -> activeHeroIdx = idx },
                     onPlayVod = onPlayVod,
                     onOpenLibrary = { onOpenLibrary(null) }
+                )
+            }
+        } else if (heroFallbackDramas.isNotEmpty()) {
+            item(key = "hero_banner_drama") {
+                val fakeVods = remember(heroFallbackDramas) {
+                    heroFallbackDramas.map { d ->
+                        VodItem(
+                            siteKey = "hg",
+                            id = d.id,
+                            title = d.title,
+                            coverUrl = d.coverUrl,
+                            remarks = d.statusText.ifEmpty { if (d.episodeCount > 0) "全 ${d.episodeCount} 集" else "" },
+                            typeName = d.category.ifEmpty { "红果短剧" },
+                            score = d.score,
+                            content = d.abstractText
+                        )
+                    }
+                }
+                val activeDrama = heroFallbackDramas[safeHeroIdx]
+                val dramaRec = historyMap["hg:${activeDrama.id}"]
+                HeroSpotlightBanner(
+                    heroVods = fakeVods,
+                    activeIndex = safeHeroIdx,
+                    watchRecord = dramaRec,
+                    onSelectHeroIndex = { idx -> activeHeroIdx = idx },
+                    onPlayVod = { clicked ->
+                        heroFallbackDramas.firstOrNull { it.id == clicked.id }?.let(onPlayDrama)
+                    },
+                    onOpenLibrary = onOpenDrama
                 )
             }
         }
@@ -198,10 +232,10 @@ fun TvHomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         contentPadding = PaddingValues(vertical = 6.dp)
                     ) {
-                        items(
+                        itemsIndexed(
                             items = displayLiveChannels,
-                            key = { "${it.group}_${it.name}" }
-                        ) { channel ->
+                            key = { idx, it -> "${it.group}_${it.name}_$idx" }
+                        ) { _, channel ->
                             TvLiveCard(
                                 channel = channel,
                                 isFavorite = liveFavorites.contains(channel.name),
@@ -234,10 +268,10 @@ fun TvHomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                         contentPadding = PaddingValues(vertical = 8.dp)
                     ) {
-                        items(
+                        itemsIndexed(
                             items = vodItems.take(18),
-                            key = { "${it.siteKey}_${it.id}" }
-                        ) { vod ->
+                            key = { idx, it -> "${it.siteKey}_${it.id}_$idx" }
+                        ) { _, vod ->
                             val sub = listOfNotNull(
                                 vod.remarks.takeIf { it.isNotEmpty() },
                                 vod.typeName.takeIf { it.isNotEmpty() },
@@ -276,10 +310,10 @@ fun TvHomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                         contentPadding = PaddingValues(vertical = 8.dp)
                     ) {
-                        items(
+                        itemsIndexed(
                             items = dramaItems.take(18),
-                            key = { "hg_${it.id}" }
-                        ) { drama ->
+                            key = { idx, it -> "hg_${it.id}_$idx" }
+                        ) { _, drama ->
                             val badge = when {
                                 drama.rankPosition in 1..10 -> "热播 TOP${drama.rankPosition}"
                                 drama.statusText.isNotEmpty() -> drama.statusText
@@ -353,7 +387,7 @@ private fun HomeTopBar(
                     onClick = onSelectLive
                 )
             }
-            items(items = categories, key = { "top_${it.id}" }) { cat ->
+            itemsIndexed(items = categories, key = { idx, cat -> "top_${cat.id}_$idx" }) { _, cat ->
                 TvFilterChip(
                     label = cat.name,
                     selected = false,

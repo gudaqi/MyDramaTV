@@ -5,7 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -157,7 +157,7 @@ fun TvSearchScreen(
                 )
                 Spacer(Modifier.width(12.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(items = hotWords, key = { it }) { word ->
+                    itemsIndexed(items = hotWords, key = { idx, word -> "hw_${word}_$idx" }) { _, word ->
                         TvFilterChip(
                             label = word,
                             selected = query == word,
@@ -194,10 +194,10 @@ fun TvSearchScreen(
                                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                                     contentPadding = PaddingValues(vertical = 4.dp)
                                 ) {
-                                    items(
+                                    itemsIndexed(
                                         items = liveResults,
-                                        key = { "${it.group}_${it.name}" }
-                                    ) { ch ->
+                                        key = { idx, ch -> "${ch.group}_${ch.name}_$idx" }
+                                    ) { _, ch ->
                                         TvLiveCard(
                                             channel = ch,
                                             isFavorite = liveFavorites.contains(ch.name),
@@ -217,10 +217,10 @@ fun TvSearchScreen(
                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                                     contentPadding = PaddingValues(vertical = 6.dp)
                                 ) {
-                                    items(
+                                    itemsIndexed(
                                         items = vodResults,
-                                        key = { "sv_${it.siteKey}_${it.id}" }
-                                    ) { vod ->
+                                        key = { idx, vod -> "sv_${vod.siteKey}_${vod.id}_$idx" }
+                                    ) { _, vod ->
                                         val sub = listOfNotNull(
                                             vod.siteName.takeIf { it.isNotEmpty() },
                                             vod.year.takeIf { it.isNotEmpty() }
@@ -248,10 +248,10 @@ fun TvSearchScreen(
                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                                     contentPadding = PaddingValues(vertical = 6.dp)
                                 ) {
-                                    items(
+                                    itemsIndexed(
                                         items = dramaResults,
-                                        key = { "sd_${it.id}" }
-                                    ) { drama ->
+                                        key = { idx, drama -> "sd_${drama.id}_$idx" }
+                                    ) { _, drama ->
                                         val sub = listOfNotNull(
                                             drama.category.takeIf { it.isNotEmpty() },
                                             if (drama.episodeCount > 0) "${drama.episodeCount} 集" else null

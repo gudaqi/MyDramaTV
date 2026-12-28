@@ -4,7 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material3.Text
@@ -93,7 +93,7 @@ fun TvMineScreen(
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                             contentPadding = PaddingValues(vertical = 6.dp)
                         ) {
-                            items(items = watchHistory, key = { it.key }) { rec ->
+                            itemsIndexed(items = watchHistory, key = { idx, rec -> "${rec.key}_$idx" }) { _, rec ->
                                 val progressText = buildString {
                                     if (rec.episodeTitle.isNotEmpty()) append(rec.episodeTitle)
                                     if (rec.positionMs > 0L) {
@@ -123,10 +123,10 @@ fun TvMineScreen(
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                             contentPadding = PaddingValues(vertical = 6.dp)
                         ) {
-                            items(
+                            itemsIndexed(
                                 items = favChannels,
-                                key = { "fav_${it.group}_${it.name}" }
-                            ) { ch ->
+                                key = { idx, ch -> "fav_${ch.group}_${ch.name}_$idx" }
+                            ) { _, ch ->
                                 TvLiveCard(
                                     channel = ch,
                                     isFavorite = true,

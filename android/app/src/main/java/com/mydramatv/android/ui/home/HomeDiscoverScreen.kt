@@ -8,7 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -86,7 +86,8 @@ fun HomeDiscoverScreen(
     onOpenDramaTab: () -> Unit,
     onSelectVod: (VodItem, String) -> Unit,
     onSelectDrama: (DramaSeries) -> Unit,
-    onResumeRecord: (WatchRecord) -> Unit
+    onResumeRecord: (WatchRecord) -> Unit,
+    onLiveUrlResolved: (String) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val ext = LocalAppColors.current
@@ -155,6 +156,9 @@ fun HomeDiscoverScreen(
                 liveDeferred.await()?.let { (usedUrl, groups) ->
                     liveState.groups = groups
                     liveState.loadedLiveUrl = usedUrl
+                    if (usedUrl != liveUrl) {
+                        onLiveUrlResolved(usedUrl)
+                    }
                 }
 
                 if (state.vodItems.isEmpty() && state.dramaItems.isEmpty()) {
@@ -239,9 +243,10 @@ fun HomeDiscoverScreen(
                 }
             }
         } else {
+            val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             LazyColumn(
                 state = state.listState,
-                contentPadding = PaddingValues(bottom = 104.dp),
+                contentPadding = PaddingValues(bottom = bottomInset + 96.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
@@ -394,7 +399,7 @@ fun HomeDiscoverScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.heightIn(max = 380.dp)
                 ) {
-                    items(items = historyList, key = { it.key }) { rec ->
+                    itemsIndexed(items = historyList, key = { idx, rec -> "${rec.key}_$idx" }) { _, rec ->
                         ContinueWatchingCard(
                             record = rec,
                             onResume = {
@@ -599,7 +604,7 @@ private fun MobileHeroHeader(
                 item(key = "hero_cat_live") {
                     HeroCategoryTextChip(label = "电视直播", onClick = onOpenLive)
                 }
-                items(items = categories, key = { "hc_${it.id}" }) { cat ->
+                itemsIndexed(items = categories, key = { idx, cat -> "hc_${cat.id}_$idx" }) { _, cat ->
                     HeroCategoryTextChip(label = cat.name, onClick = { onOpenCategory(cat) })
                 }
                 item(key = "hero_cat_drama") {
@@ -1055,7 +1060,7 @@ private fun MobileLiveSection(
                     onClick = { onSelectGroup("全部") }
                 )
             }
-            items(items = groups.take(4), key = { "live_f_${it.name}" }) { grp ->
+            itemsIndexed(items = groups.take(4), key = { idx, grp -> "live_f_${grp.name}_$idx" }) { _, grp ->
                 MobileFilterChip(
                     label = grp.name,
                     selected = selectedGroup == grp.name,

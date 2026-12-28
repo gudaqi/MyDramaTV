@@ -6,8 +6,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -164,7 +164,7 @@ fun TvLiveScreen(
                         )
                     }
                 }
-                items(items = liveGroups, key = { "live_grp_${it.name}" }) { grp ->
+                itemsIndexed(items = liveGroups, key = { idx, grp -> "live_grp_${grp.name}_$idx" }) { _, grp ->
                     TvFilterChip(
                         label = "${grp.name} (${grp.channels.size})",
                         selected = selectedGroup == grp.name,
@@ -196,10 +196,10 @@ fun TvLiveScreen(
                     contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(
+                    gridItemsIndexed(
                         items = displayChannels,
-                        key = { "${it.group}_${it.name}" }
-                    ) { ch ->
+                        key = { idx, ch -> "${ch.group}_${ch.name}_$idx" }
+                    ) { _, ch ->
                         TvLiveCard(
                             channel = ch,
                             isFavorite = liveFavorites.contains(ch.name),

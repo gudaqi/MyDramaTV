@@ -6,8 +6,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -171,7 +171,7 @@ fun TvLibraryScreen(
                 modifier = Modifier.weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(items = sites, key = { it.key }) { site ->
+                itemsIndexed(items = sites, key = { idx, site -> "${site.key}_$idx" }) { _, site ->
                     TvFilterChip(
                         label = site.name,
                         selected = site.key == activeSiteKey,
@@ -195,7 +195,7 @@ fun TvLibraryScreen(
                         onClick = { selectCategory("") }
                     )
                 }
-                items(items = categories, key = { "lib_cat_${it.id}" }) { cat ->
+                itemsIndexed(items = categories, key = { idx, cat -> "lib_cat_${cat.id}_$idx" }) { _, cat ->
                     TvFilterChip(
                         label = cat.name,
                         selected = selectedCatId == cat.id,
@@ -227,7 +227,7 @@ fun TvLibraryScreen(
                     contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    itemsIndexed(
+                    gridItemsIndexed(
                         items = items,
                         key = { idx, vod -> "${vod.siteKey}_${vod.id}_$idx" }
                     ) { index, vod ->

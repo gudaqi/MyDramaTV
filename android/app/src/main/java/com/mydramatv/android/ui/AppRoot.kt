@@ -214,11 +214,14 @@ fun AppRoot(baseUrl: String) {
                         Crossfade(
                             targetState = currentMode,
                             label = "mode_switch",
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(
-                                    bottom = if (currentMode == AppMode.HOME || liveFullscreen) 0.dp else 78.dp
-                                )
+                            modifier = if (currentMode == AppMode.HOME || liveFullscreen) {
+                                Modifier.fillMaxSize()
+                            } else {
+                                Modifier
+                                    .fillMaxSize()
+                                    .navigationBarsPadding()
+                                    .padding(bottom = 76.dp)
+                            }
                         ) { mode ->
                             when (mode) {
                                 AppMode.HOME -> {
@@ -246,7 +249,11 @@ fun AppRoot(baseUrl: String) {
                                         onOpenDramaTab = { currentMode = AppMode.DRAMA },
                                         onSelectVod = { vod, siteKey -> activeVod = vod to siteKey },
                                         onSelectDrama = { activeDrama = it },
-                                        onResumeRecord = onResumeWatchRecord
+                                        onResumeRecord = onResumeWatchRecord,
+                                        onLiveUrlResolved = { resolvedUrl ->
+                                            liveUrl = resolvedUrl
+                                            prefs.setLiveUrl(resolvedUrl)
+                                        }
                                     )
                                 }
 
@@ -262,7 +269,9 @@ fun AppRoot(baseUrl: String) {
                                         onSaveLiveUrl = { newUrl ->
                                             liveUrl = newUrl
                                             prefs.setLiveUrl(newUrl)
-                                            liveState.loadedLiveUrl = ""
+                                            if (liveState.loadedLiveUrl != newUrl) {
+                                                liveState.loadedLiveUrl = ""
+                                            }
                                         },
                                         onFullscreenChange = { liveFullscreen = it }
                                     )

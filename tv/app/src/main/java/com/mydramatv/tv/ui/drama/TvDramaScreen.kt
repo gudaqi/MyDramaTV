@@ -6,8 +6,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -147,10 +147,10 @@ fun TvDramaScreen(
         if (mode == "rank" && boards.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(
+                itemsIndexed(
                     items = boards,
-                    key = { "${it.contentId}_${it.boardId}_${it.name}" }
-                ) { board ->
+                    key = { idx, b -> "${b.contentId}_${b.boardId}_${b.name}_$idx" }
+                ) { _, board ->
                     val isSel = board.selected ||
                         (board.contentId == activeContentId && board.boardId == activeBoardId)
                     TvFilterChip(
@@ -183,7 +183,7 @@ fun TvDramaScreen(
                     contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    itemsIndexed(
+                    gridItemsIndexed(
                         items = items,
                         key = { idx, drama -> "hg_${drama.id}_$idx" }
                     ) { index, drama ->

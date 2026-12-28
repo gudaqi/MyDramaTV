@@ -4,7 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed as rowItemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -262,7 +262,7 @@ fun VodScreen(
                 horizontalArrangement = Arrangement.spacedBy(18.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                items(state.sites, key = { it.key }) { site ->
+                rowItemsIndexed(state.sites, key = { idx, s -> "${s.key}_$idx" }) { _, site ->
                     UnderlineTabItem(
                         text = site.name,
                         selected = !state.isSearching && state.activeSiteKey == site.key,
@@ -297,7 +297,7 @@ fun VodScreen(
                         }
                     )
                 }
-                items(state.categories, key = { it.id }) { cat ->
+                rowItemsIndexed(state.categories, key = { idx, c -> "${c.id}_$idx" }) { _, cat ->
                     ElegantPillChip(
                         text = cat.name,
                         selected = state.activeCatId == cat.id,

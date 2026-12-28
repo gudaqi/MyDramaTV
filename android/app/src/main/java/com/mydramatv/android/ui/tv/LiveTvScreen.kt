@@ -299,6 +299,9 @@ fun LiveTvScreen(
                         if (loaded.isNotEmpty()) {
                             state.groups = loaded
                             state.loadedLiveUrl = candidate
+                            if (candidate != url) {
+                                onSaveLiveUrl(candidate)
+                            }
                             successLoaded = true
                         }
                     }
