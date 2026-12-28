@@ -79,21 +79,21 @@ jobs:
         run: |
           keytool -list -keystore app/qingying-debug.p12 -storetype PKCS12 -storepass qingying2026
           gradle assembleDebug --no-daemon --console=plain
-          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/QingYing-android.apk
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/ShiGuang-android.apk
 
       - name: 直接发布 APK 到私有 Releases（免解压直下）
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: 轻影 Android 最新版
+          name: 拾光 Android 最新版
           body: |
-            轻影（Android 手机版）自动构建安装包（arm64 瘦身版），直接点击下方 `.apk` 文件即可下载安装，无需解压。
-          files: android/app/build/outputs/apk/debug/QingYing-android.apk
+            拾光（Android 手机版）自动构建安装包（arm64 瘦身版），直接点击下方 `.apk` 文件即可下载安装，无需解压。
+          files: android/app/build/outputs/apk/debug/ShiGuang-android.apk
           make_latest: true
 
       - name: 备份上传 APK 产物到 Actions
         uses: actions/upload-artifact@v4
         with:
-          name: QingYing-Android-APK
-          path: android/app/build/outputs/apk/debug/QingYing-android.apk
+          name: ShiGuang-Android-APK
+          path: android/app/build/outputs/apk/debug/ShiGuang-android.apk
           retention-days: 30

@@ -42,7 +42,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 /**
- * 轻影 TV 应用根容器：
+ * 拾光 TV 应用根容器：
  * - 复刻参考图左侧深色极简窄导航栏（品牌Logo、搜索、首页、直播、片库、短剧、我的、底部设置）+ 右侧沉浸主内容区；
  * - 集中缓存首页安全影视推荐、红果热门短剧与直播频道分组，切页零重复加载；
  * - 点击任意直播/影视/短剧无缝切入全屏遥控器播放器，退出后自动刷新续播历史。
@@ -399,7 +399,7 @@ private fun TvNavigationRail(
         // 品牌 Logo 与名称
         Image(
             painter = painterResource(id = R.drawable.ic_brand_logo),
-            contentDescription = "轻影 TV",
+            contentDescription = "拾光 TV",
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .size(38.dp)
@@ -407,7 +407,7 @@ private fun TvNavigationRail(
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "轻影",
+            text = "拾光",
             color = TvColors.TextPrimary,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold

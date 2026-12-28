@@ -79,20 +79,20 @@ jobs:
         run: |
           keytool -list -keystore app/qingying-debug.p12 -storetype PKCS12 -storepass qingying2026
           gradle assembleDebug --no-daemon --console=plain
-          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/QingYing-tv.apk
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/ShiGuang-tv.apk
 
       - name: 发布 TV 版 APK 到私有 Releases（免解压直下）
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-tv
-          name: 轻影 TV 智能电视最新版
+          name: 拾光 TV 智能电视最新版
           body: |
-            轻影 TV（智能电视 / 电视盒子专用版，兼容 arm64 与 armv7），支持遥控器操作与家庭少儿安全分类过滤，直接下载下方 `.apk` 传至电视安装即可。
-          files: tv/app/build/outputs/apk/debug/QingYing-tv.apk
+            拾光 TV（智能电视 / 电视盒子专用版，兼容 arm64 与 armv7），支持遥控器操作与家庭少儿安全分类过滤，直接下载下方 `.apk` 传至电视安装即可。
+          files: tv/app/build/outputs/apk/debug/ShiGuang-tv.apk
 
       - name: 备份上传 TV APK 产物到 Actions
         uses: actions/upload-artifact@v4
         with:
-          name: QingYing-TV-APK
-          path: tv/app/build/outputs/apk/debug/QingYing-tv.apk
+          name: ShiGuang-TV-APK
+          path: tv/app/build/outputs/apk/debug/ShiGuang-tv.apk
           retention-days: 30

@@ -45,7 +45,7 @@ import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
 /**
- * 「轻影」Android 手机版主入口 Activity，负责配置严格的图片内存/磁盘缓存上限、
+ * 「拾光」Android 手机版主入口 Activity，负责配置严格的图片内存/磁盘缓存上限、
  * 启动嵌入式本地视频核心服务并渲染主界面。
  */
 class MainActivity : ComponentActivity() {
@@ -185,7 +185,7 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * 干净清爽的纯白品牌启动屏，直接展示与桌面图标一致的「qingying」高清图标。
+ * 干净清爽的纯白品牌启动屏，直接展示与桌面图标一致的「拾光」高清图标。
  *
  * @param errorMsg 启动失败时的提示信息，正常启动为空字符串
  * @param onRetry 启动失败后的重试回调
@@ -204,7 +204,7 @@ private fun BrandSplashView(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Image(
                 painter = painterResource(id = R.drawable.ic_brand_logo),
-                contentDescription = "轻影",
+                contentDescription = "拾光",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .size(80.dp)
@@ -212,7 +212,7 @@ private fun BrandSplashView(
             )
             Spacer(Modifier.height(14.dp))
             Text(
-                text = "轻影",
+                text = "拾光",
                 color = Color(0xFF18191C),
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold

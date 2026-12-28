@@ -1,4 +1,4 @@
-# MyDramaTV - 轻影 TV（智能电视 / 电视盒子专用版）
+# MyDramaTV - 拾光 TV（智能电视 / 电视盒子专用版）
 
 本目录为 **Android TV / 智能电视盒子专用大屏版**，直接复用上层 `../core` 编译出的共享 Go 核心引擎 `core.aar`。
 
@@ -9,4 +9,4 @@
   - 电视直播播放：上/下键无缝切台、左/右键切备用源、OK 键呼出毛玻璃频道抽屉、菜单键收藏；
   - 点播/短剧播放：OK 暂停/播放、左/右键快退/快进 15 秒、下键呼出选集/换源/倍速面板，自动连播并记忆秒级续播进度。
 - **家庭少儿安全过滤**：已在 Go 核心服务端（`core/server/content_filter.go`）与 TV 客户端（`ContentFilter.kt`）双层自动过滤伦理、福利、成人、午夜等少儿不宜分类、片源与直播分组。
-- **云端自动打包**：推送到 GitHub 后 `.github/workflows/build-tv.yml` 自动构建兼容 `arm64-v8a` 与 `armeabi-v7a` 的 `QingYing-tv.apk`。
+- **云端自动打包**：推送到 GitHub 后 `.github/workflows/build-tv.yml` 自动构建兼容 `arm64-v8a` 与 `armeabi-v7a` 的 `ShiGuang-tv.apk`。

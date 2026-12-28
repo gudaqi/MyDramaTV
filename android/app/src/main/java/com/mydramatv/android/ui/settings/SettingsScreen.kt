@@ -353,7 +353,7 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             val verText = if (appVersion.isNotEmpty()) "v$appVersion" else ""
                             Text(
-                                text = "轻影 $verText".trim(),
+                                text = "拾光 $verText".trim(),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurface

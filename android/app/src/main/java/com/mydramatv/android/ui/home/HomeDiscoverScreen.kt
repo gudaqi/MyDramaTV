@@ -507,7 +507,7 @@ private fun MobileHeroHeader(
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.ic_brand_logo),
-                    contentDescription = "轻影",
+                    contentDescription = "拾光",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(26.dp)
@@ -515,7 +515,7 @@ private fun MobileHeroHeader(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "轻影",
+                    text = "拾光",
                     color = Color.White,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.ExtraBold

@@ -88,7 +88,7 @@ fun HomeSearchTopBar(
     ) {
         Image(
             painter = painterResource(id = R.drawable.ic_brand_logo),
-            contentDescription = "轻影",
+            contentDescription = "拾光",
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .size(30.dp)

@@ -42,7 +42,7 @@ import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
 /**
- * 「轻影 TV」智能电视端主入口 Activity：
+ * 「拾光 TV」智能电视端主入口 Activity：
  * 配置适合电视盒子内存上限的图片缓存策略，异步拉起嵌入式本地 Go 核心协议服务，并渲染大屏主界面。
  */
 class MainActivity : ComponentActivity() {
@@ -188,7 +188,7 @@ private fun TvBrandSplashView(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Image(
                 painter = painterResource(id = R.drawable.ic_brand_logo),
-                contentDescription = "轻影 TV",
+                contentDescription = "拾光 TV",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .size(92.dp)
@@ -196,7 +196,7 @@ private fun TvBrandSplashView(
             )
             Spacer(Modifier.height(16.dp))
             Text(
-                text = "轻影 TV",
+                text = "拾光 TV",
                 color = TvColors.TextPrimary,
                 fontSize = 26.sp,
                 fontWeight = FontWeight.ExtraBold

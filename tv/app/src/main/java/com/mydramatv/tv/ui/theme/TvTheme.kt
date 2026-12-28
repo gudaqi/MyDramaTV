@@ -88,7 +88,7 @@ private val TvTypography = Typography(
 )
 
 /**
- * 轻影 TV 全局影院深色主题包装器。
+ * 拾光 TV 全局影院深色主题包装器。
  *
  * @param content 子级可组合界面树
  */

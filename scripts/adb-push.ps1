@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    轻影（手机版 / TV 版）ADB 局域网无线一键推送安装脚本。
+    拾光（手机版 / TV 版）ADB 局域网无线一键推送安装脚本。
 .DESCRIPTION
     无需安装 Android Studio 或模拟器，首次运行自动拉取官方轻量 platform-tools（约 10MB），
     支持无线连接手机或智能电视/电视盒子，自动从 GitHub Releases 拉取最新 APK 或使用本地 APK，
@@ -16,7 +16,7 @@
 .EXAMPLE
     .\scripts\adb-push.ps1 -Target tv -DeviceIp 192.168.1.88
 .EXAMPLE
-    .\scripts\adb-push.ps1 -Target android -DeviceIp 192.168.1.66:37891 -ApkPath .\QingYing-android.apk
+    .\scripts\adb-push.ps1 -Target android -DeviceIp 192.168.1.66:37891 -ApkPath .\ShiGuang-android.apk
 #>
 param(
     [ValidateSet("android", "tv")]
