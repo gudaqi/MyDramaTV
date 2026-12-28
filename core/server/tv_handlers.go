@@ -280,6 +280,15 @@ func (s *Server) handleTVHome(w http.ResponseWriter, r *http.Request) {
 		items = append(items, toTVVodDTO(it))
 	}
 
+	// 构建顶级父分类到安全子分类 ID 的映射表（如 电影片(1) -> [动作片(6), 喜剧片(7), ...]）
+	childMap := make(map[string][]string)
+	for _, cat := range safeCats {
+		pid := strings.TrimSpace(cat.ParentID)
+		if pid != "" && pid != "0" && pid != cat.ID {
+			childMap[pid] = append(childMap[pid], cat.ID)
+		}
+	}
+
 	s.homeMu.Lock()
 	if len(s.homeCache) >= 24 {
 		s.homeCache = make(map[string]homeCacheEntry)
@@ -287,12 +296,16 @@ func (s *Server) handleTVHome(w http.ResponseWriter, r *http.Request) {
 	if len(s.blockedCats) >= 24 {
 		s.blockedCats = make(map[string]map[string]bool)
 	}
+	if len(s.parentChildren) >= 24 {
+		s.parentChildren = make(map[string]map[string][]string)
+	}
 	s.homeCache[siteKey] = homeCacheEntry{
 		categories: safeCats,
 		items:      items,
 		createdAt:  time.Now(),
 	}
 	s.blockedCats[siteKey] = blockedIDs
+	s.parentChildren[siteKey] = childMap
 	s.homeMu.Unlock()
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -318,9 +331,13 @@ func (s *Server) handleTVCategory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 若该分类 ID 已被识别为少儿不宜分类，直接拦截返回空列表
+	// 若该分类 ID 已被识别为少儿不宜分类，直接拦截返回空列表；同时读取是否为包含子分类的顶级父分类
 	s.homeMu.RLock()
 	isBlockedCat := s.blockedCats[siteKey] != nil && s.blockedCats[siteKey][tid]
+	var childTIDs []string
+	if s.parentChildren[siteKey] != nil {
+		childTIDs = append(childTIDs, s.parentChildren[siteKey][tid]...)
+	}
 	s.homeMu.RUnlock()
 	if isBlockedCat {
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -333,6 +350,70 @@ func (s *Server) handleTVCategory(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
+
+	// MacCMS 顶级父分类（如 电影片=1、连续剧=2、综艺片=3、动漫片=4）自身通常无挂片，
+	// 直接并发拉取其下前 4 个安全子分类并交错聚合返回，避免点大分类出现空列表或报错。
+	if len(childTIDs) > 0 {
+		targetChildren := childTIDs
+		if len(targetChildren) > 4 {
+			targetChildren = targetChildren[:4]
+		}
+		type subRes struct {
+			items   []tvbox.Vod
+			hasMore bool
+		}
+		results := make([]subRes, len(targetChildren))
+		var wg sync.WaitGroup
+		for i, ctid := range targetChildren {
+			idx := i
+			subTID := ctid
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if rSub, errSub := s.tv.Category(ctx, site, subTID, page, nil); errSub == nil && rSub != nil {
+					results[idx] = subRes{
+						items:   filterVodItems(rSub.Items),
+						hasMore: rSub.HasMore,
+					}
+				}
+			}()
+		}
+		wg.Wait()
+
+		seen := make(map[string]bool)
+		merged := make([]tvVodDTO, 0, 40)
+		anyMore := false
+		maxLen := 0
+		for _, rSub := range results {
+			if rSub.hasMore {
+				anyMore = true
+			}
+			if len(rSub.items) > maxLen {
+				maxLen = len(rSub.items)
+			}
+		}
+		// 交错轮询各子分类，让「电影片/连续剧」首屏呈现丰富多元的片单
+		for row := 0; row < maxLen; row++ {
+			for _, rSub := range results {
+				if row < len(rSub.items) {
+					v := rSub.items[row]
+					if v.ID != "" && !seen[v.ID] {
+						seen[v.ID] = true
+						merged = append(merged, toTVVodDTO(v))
+					}
+				}
+			}
+		}
+		if len(merged) > 0 {
+			s.markSiteHealthy(siteKey)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"items":   merged,
+				"page":    page,
+				"hasMore": anyMore,
+			})
+			return
+		}
+	}
 
 	res, err := s.tv.Category(ctx, site, tid, page, nil)
 	if err != nil {

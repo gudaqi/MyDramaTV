@@ -169,9 +169,10 @@ type Filter struct {
 
 // Category is one browsing category returned by Home.
 type Category struct {
-	ID      string   `json:"type_id"`
-	Name    string   `json:"type_name"`
-	Filters []Filter `json:"filters,omitempty"`
+	ID       string   `json:"type_id"`
+	ParentID string   `json:"type_pid,omitempty"`
+	Name     string   `json:"type_name"`
+	Filters  []Filter `json:"filters,omitempty"`
 }
 
 // Vod represents one movie, series, anime, variety show, or netdisk item.

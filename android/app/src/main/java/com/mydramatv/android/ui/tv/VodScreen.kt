@@ -105,7 +105,12 @@ fun VodScreen(
 
     val loadCategoryPage: suspend (String, String, Boolean, Boolean) -> Unit = { siteKey, tid, reset, isPull ->
         if (reset) {
-            if (isPull) refreshing = true else loading = true
+            if (isPull) {
+                refreshing = true
+            } else {
+                loading = true
+                state.items = emptyList()
+            }
             errorMsg = ""
         } else {
             if (loadingMore || !state.catHasMore) {

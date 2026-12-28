@@ -1748,8 +1748,9 @@ func (c *Client) fetchPic(ctx context.Context, site Site, items []Vod) []Vod {
 
 type rawResult struct {
 	Class []struct {
-		ID   flexString `json:"type_id"`
-		Name flexString `json:"type_name"`
+		ID       flexString `json:"type_id"`
+		ParentID flexString `json:"type_pid"`
+		Name     flexString `json:"type_name"`
 	} `json:"class"`
 	Filters   json.RawMessage `json:"filters"`
 	List      []rawVod        `json:"list"`
@@ -1789,7 +1790,11 @@ func parseJSONResult(site Site, data []byte) (*result, error) {
 	r := &result{pageNo: rr.Page.v, pageCount: rr.PageCount.v, total: rr.Total.v, limit: rr.Limit.v}
 	for _, cl := range rr.Class {
 		if id := strings.TrimSpace(string(cl.ID)); id != "" {
-			r.classes = append(r.classes, Category{ID: id, Name: strings.TrimSpace(string(cl.Name))})
+			r.classes = append(r.classes, Category{
+				ID:       id,
+				ParentID: strings.TrimSpace(string(cl.ParentID)),
+				Name:     strings.TrimSpace(string(cl.Name)),
+			})
 		}
 	}
 	if len(rr.Filters) > 0 && rr.Filters[0] == '{' {
