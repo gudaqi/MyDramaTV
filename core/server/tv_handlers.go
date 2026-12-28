@@ -288,6 +288,34 @@ func (s *Server) handleTVHome(w http.ResponseWriter, r *http.Request) {
 			childMap[pid] = append(childMap[pid], cat.ID)
 		}
 	}
+	// 兜底：部分站点（如 zuid）不返回 type_pid，按大类与子类命名语义自动补全父子映射
+	if len(childMap) == 0 {
+		matchSub := func(parentID string, keywords []string) {
+			for _, sub := range safeCats {
+				if sub.ID == parentID {
+					continue
+				}
+				for _, kw := range keywords {
+					if strings.Contains(sub.Name, kw) {
+						childMap[parentID] = append(childMap[parentID], sub.ID)
+						break
+					}
+				}
+			}
+		}
+		for _, cat := range safeCats {
+			switch strings.TrimSpace(cat.Name) {
+			case "电影", "电影片":
+				matchSub(cat.ID, []string{"动作", "喜剧", "科幻", "爱情", "剧情", "悬疑", "战争"})
+			case "电视剧", "连续剧":
+				matchSub(cat.ID, []string{"国产剧", "香港剧", "港剧", "韩国剧", "韩剧", "欧美剧", "日本剧", "日剧"})
+			case "综艺", "综艺片":
+				matchSub(cat.ID, []string{"大陆综艺", "港台综艺", "日韩综艺", "欧美综艺"})
+			case "动漫", "动漫片":
+				matchSub(cat.ID, []string{"国产动漫", "日韩动漫", "欧美动漫", "港台动漫", "动画"})
+			}
+		}
+	}
 
 	s.homeMu.Lock()
 	if len(s.homeCache) >= 24 {
