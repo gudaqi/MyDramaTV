@@ -32,6 +32,17 @@ import com.mydramatv.android.core.CoreBridge
 import com.mydramatv.android.ui.AppRoot
 import com.mydramatv.android.ui.theme.BrandPink
 import kotlinx.coroutines.launch
+import okhttp3.ConnectionPool
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 
 /**
  * 「轻影」Android 手机版主入口 Activity，负责配置严格的图片内存/磁盘缓存上限、
@@ -40,11 +51,54 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
     /**
-     * 配置全局 Coil 图片加载器：限制内存缓存不超过 15% 可用堆内存、磁盘缓存上限 60 MB 自动 LRU 清理，
-     * 确保长时间刷短剧与影视海报时不会出现内存膨胀或硬盘写满。
+     * 构建专用于影视海报图床的容错 OkHttpClient：
+     * - 注入浏览器 User-Agent，避免采集站图床拒绝默认 okhttp 请求返回 403；
+     * - IPv4 优先 DNS，避免残缺 IPv6 导致封面加载挂起黑屏；
+     * - 容忍部分老旧资源站图床自签或证书链不完整的 TLS 证书。
+     *
+     * @return 配置完毕的 OkHttpClient 实例
+     */
+    private fun buildImageOkHttpClient(): OkHttpClient {
+        val trustAll = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+        val sslContext = SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf<TrustManager>(trustAll), SecureRandom())
+        }
+        val ipv4Dns = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> =
+                InetAddress.getAllByName(hostname).sortedBy { if (it is Inet4Address) 0 else 1 }
+        }
+        return OkHttpClient.Builder()
+            .dns(ipv4Dns)
+            .sslSocketFactory(sslContext.socketFactory, trustAll)
+            .hostnameVerifier { _, _ -> true }
+            .connectionPool(ConnectionPool(6, 45, TimeUnit.SECONDS))
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .addInterceptor { chain ->
+                val req = chain.request().newBuilder()
+                    .header(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                    )
+                    .build()
+                chain.proceed(req)
+            }
+            .build()
+    }
+
+    /**
+     * 配置全局 Coil 图片加载器：限制内存缓存不超过 12% 可用堆内存、磁盘缓存上限 45 MB 自动 LRU 清理，
+     * 并接入图床容错 OkHttpClient 保障海报秒开不黑屏。
      */
     private fun configureImageLoader() {
         val loader = ImageLoader.Builder(applicationContext)
+            .okHttpClient { buildImageOkHttpClient() }
             .memoryCache {
                 MemoryCache.Builder(applicationContext)
                     .maxSizePercent(0.12)

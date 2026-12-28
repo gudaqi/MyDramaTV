@@ -102,7 +102,7 @@ fun HomeDiscoverScreen(
     }
 
     /**
-     * 并发加载首页安全影视站点推荐、红果热门短剧与直播频道分组。
+     * 并发加载首页安全影视站点推荐（单站失败自动顺延下一个健康站点）、红果热门短剧与直播频道分组（自动尝试备用源）。
      */
     fun loadHomeData(isPull: Boolean) {
         scope.launch {
@@ -112,22 +112,39 @@ fun HomeDiscoverScreen(
                 val sitesDeferred = async { runCatching { api.tvSites() }.getOrDefault(emptyList()) }
                 val dramaDeferred = async { runCatching { api.hgDiscover() }.getOrNull() }
                 val liveDeferred = async {
-                    if (liveUrl.isNotEmpty() && (isPull || liveState.loadedLiveUrl != liveUrl || liveState.groups.isEmpty())) {
-                        runCatching { api.tvLoadLive(liveUrl, force = isPull) }.getOrNull()
+                    if (isPull || liveState.loadedLiveUrl != liveUrl || liveState.groups.isEmpty()) {
+                        val candidates = buildList {
+                            if (liveUrl.isNotEmpty()) add(liveUrl)
+                            LocalPrefs.PUBLIC_LIVE_PRESETS.forEach { (_, u) ->
+                                if (u.isNotEmpty() && u != liveUrl) add(u)
+                            }
+                        }
+                        var loaded: Pair<String, List<LiveGroup>>? = null
+                        for (candidate in candidates) {
+                            val res = runCatching { api.tvLoadLive(candidate, force = isPull) }.getOrNull()
+                            if (!res.isNullOrEmpty()) {
+                                loaded = candidate to res
+                                break
+                            }
+                        }
+                        loaded
                     } else null
                 }
 
                 val sites = sitesDeferred.await()
-                val targetSite = state.activeSiteKey.takeIf { key ->
-                    sites.any { it.key == key }
-                } ?: sites.firstOrNull()?.key.orEmpty()
-                state.activeSiteKey = targetSite
+                val orderedSites = buildList {
+                    sites.firstOrNull { it.key == state.activeSiteKey }?.let { add(it) }
+                    sites.forEach { if (it.key != state.activeSiteKey) add(it) }
+                }
 
-                if (targetSite.isNotEmpty()) {
-                    val vodHome = runCatching { api.tvHome(targetSite) }.getOrNull()
-                    if (vodHome != null) {
+                // 自动顺延尝试前 4 个站点，直到拿到带封面的真实片单，杜绝单站超时导致首页无图
+                for (site in orderedSites.take(4)) {
+                    val vodHome = runCatching { api.tvHome(site.key) }.getOrNull()
+                    if (vodHome != null && vodHome.items.any { it.coverUrl.isNotEmpty() }) {
+                        state.activeSiteKey = site.key
                         state.vodCategories = vodHome.categories
                         state.vodItems = vodHome.items
+                        break
                     }
                 }
 
@@ -135,11 +152,14 @@ fun HomeDiscoverScreen(
                     if (page.items.isNotEmpty()) state.dramaItems = page.items
                 }
 
-                liveDeferred.await()?.let { groups ->
+                liveDeferred.await()?.let { (usedUrl, groups) ->
                     liveState.groups = groups
-                    liveState.loadedLiveUrl = liveUrl
+                    liveState.loadedLiveUrl = usedUrl
                 }
 
+                if (state.vodItems.isEmpty() && state.dramaItems.isEmpty()) {
+                    errorMsg = "网络连接不稳定，请下拉刷新重试"
+                }
                 state.loaded = true
             } catch (e: Exception) {
                 errorMsg = e.message ?: "加载失败，请下拉刷新重试"
@@ -151,18 +171,25 @@ fun HomeDiscoverScreen(
     }
 
     LaunchedEffect(api, liveUrl) {
-        if (!state.loaded || state.vodItems.isEmpty()) {
+        if (!state.loaded || (state.vodItems.isEmpty() && state.dramaItems.isEmpty())) {
             loadHomeData(isPull = false)
         } else if (liveUrl.isNotEmpty() && liveState.loadedLiveUrl != liveUrl) {
             runCatching { api.tvLoadLive(liveUrl, force = false) }.onSuccess { groups ->
-                liveState.groups = groups
-                liveState.loadedLiveUrl = liveUrl
+                if (groups.isNotEmpty()) {
+                    liveState.groups = groups
+                    liveState.loadedLiveUrl = liveUrl
+                }
             }
         }
     }
 
-    val heroItems = remember(state.vodItems) {
+    // Hero 焦点轮播优先展示带封面的真实影视推荐；若影视暂空，自动用带封面的真实红果短剧顶上，绝不黑屏
+    val heroVodItems = remember(state.vodItems) {
         state.vodItems.filter { it.coverUrl.isNotEmpty() }.take(5)
+    }
+    val heroFallbackDramas = remember(state.dramaItems, heroVodItems) {
+        if (heroVodItems.isNotEmpty()) emptyList()
+        else state.dramaItems.filter { it.coverUrl.isNotEmpty() }.take(5)
     }
     val allLiveChannels = remember(liveState.groups) {
         liveState.groups.flatMap { it.channels }
@@ -221,7 +248,8 @@ fun HomeDiscoverScreen(
                 // 1. 顶部沉浸式深色 Hero 轮播头图区
                 item(key = "home_hero") {
                     MobileHeroHeader(
-                        heroItems = heroItems,
+                        heroItems = heroVodItems,
+                        fallbackDramas = heroFallbackDramas,
                         categories = state.vodCategories.take(5),
                         historyByKey = historyByKey,
                         darkTheme = darkTheme,
@@ -232,6 +260,7 @@ fun HomeDiscoverScreen(
                         onOpenCategory = { cat -> onOpenVodCategory(cat.id) },
                         onOpenDrama = onOpenDramaTab,
                         onPlayVod = { vod -> onSelectVod(vod, vod.siteKey.ifEmpty { state.activeSiteKey }) },
+                        onPlayDrama = onSelectDrama,
                         onOpenLibrary = { onOpenVodCategory(null) }
                     )
                 }
@@ -290,8 +319,10 @@ fun HomeDiscoverScreen(
                                     g.channels.any { it.name == ch.name && it.group == ch.group }
                                 }
                                 if (grpIdx >= 0) {
-                                    liveState.selectedGroupIdx = grpIdx
+                                    // LiveTvScreen 的 displayGroups 第 0 项为「★ 收藏」，真实分组需 +1 偏移
+                                    liveState.selectedGroupIdx = grpIdx + 1
                                 }
+                                liveState.pendingChannel = ch
                                 onOpenLiveTab()
                             }
                         )
@@ -385,6 +416,7 @@ fun HomeDiscoverScreen(
 @Composable
 private fun MobileHeroHeader(
     heroItems: List<VodItem>,
+    fallbackDramas: List<DramaSeries>,
     categories: List<VodCategory>,
     historyByKey: Map<String, WatchRecord>,
     darkTheme: Boolean,
@@ -395,52 +427,62 @@ private fun MobileHeroHeader(
     onOpenCategory: (VodCategory) -> Unit,
     onOpenDrama: () -> Unit,
     onPlayVod: (VodItem) -> Unit,
+    onPlayDrama: (DramaSeries) -> Unit,
     onOpenLibrary: () -> Unit
 ) {
-    val pagerState = rememberPagerState(pageCount = { heroItems.size.coerceAtLeast(1) })
+    val totalSlides = if (heroItems.isNotEmpty()) heroItems.size else fallbackDramas.size
+    val pagerState = rememberPagerState(pageCount = { totalSlides.coerceAtLeast(1) })
     val activeVod = heroItems.getOrNull(pagerState.currentPage)
+    val activeDrama = if (activeVod == null) fallbackDramas.getOrNull(pagerState.currentPage) else null
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(430.dp)
-            .background(Color(0xFF0A0F1A))
+            .background(
+                Brush.verticalGradient(listOf(Color(0xFF132240), Color(0xFF0A0F1A)))
+            )
     ) {
         // 1. 可左右滑动的巨幅背景海报轮播（限制最大解码尺寸以控制低配手机内存峰值）
-        if (heroItems.isNotEmpty()) {
+        if (totalSlides > 0) {
             val context = LocalContext.current
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize()
             ) { page ->
-                val item = heroItems[page]
-                val request = remember(item.coverUrl) {
-                    ImageRequest.Builder(context)
-                        .data(item.coverUrl)
-                        .size(1080, 960)
-                        .crossfade(true)
-                        .build()
+                val imgUrl = heroItems.getOrNull(page)?.coverUrl
+                    ?: fallbackDramas.getOrNull(page)?.coverUrl.orEmpty()
+                val title = heroItems.getOrNull(page)?.title
+                    ?: fallbackDramas.getOrNull(page)?.title.orEmpty()
+                if (imgUrl.isNotEmpty()) {
+                    val request = remember(imgUrl) {
+                        ImageRequest.Builder(context)
+                            .data(imgUrl)
+                            .size(1080, 960)
+                            .crossfade(true)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = request,
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
-                AsyncImage(
-                    model = request,
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
             }
         }
 
-        // 2. 顶部与底部影院级渐暗遮罩，确保顶栏与左下剧名极致清晰
+        // 2. 通透的顶部与底部影院级渐暗遮罩（保留中间海报主体清晰鲜亮）
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0.0f to Color(0xCC070B13),
-                        0.32f to Color(0x44070B13),
-                        0.60f to Color(0x88070B13),
-                        0.85f to Color(0xE8080D18),
-                        1.0f to Color(0xFF0A0F1A)
+                        0.0f to Color(0x99070B13),
+                        0.28f to Color(0x14070B13),
+                        0.58f to Color(0x30070B13),
+                        0.85f to Color(0xD8080D18),
+                        1.0f to Color(0xF50A0F1A)
                     )
                 )
         )
@@ -566,9 +608,21 @@ private fun MobileHeroHeader(
             }
         }
 
-        // 4. 底部 Hero 影片信息 + 电光蓝全宽播放按钮 + 轮播指示器
-        if (activeVod != null) {
-            val vodRecord = historyByKey["vod:${activeVod.siteKey}:${activeVod.id}"]
+        // 4. 底部 Hero 影片/短剧信息 + 电光蓝全宽播放按钮 + 轮播指示器
+        if (activeVod != null || activeDrama != null) {
+            val heroTitle = activeVod?.title ?: activeDrama?.title.orEmpty()
+            val heroTag1 = activeVod?.typeName?.ifEmpty { "" } ?: activeDrama?.category.orEmpty()
+            val heroTag2 = activeVod?.remarks?.ifEmpty { "" }
+                ?: activeDrama?.let { d ->
+                    d.statusText.ifEmpty { if (d.episodeCount > 0) "全 ${d.episodeCount} 集" else "" }
+                }.orEmpty()
+            val heroScore = activeVod?.score ?: activeDrama?.score.orEmpty()
+            val recordKey = if (activeVod != null) {
+                "vod:${activeVod.siteKey}:${activeVod.id}"
+            } else {
+                "hg:${activeDrama?.id.orEmpty()}"
+            }
+            val vodRecord = historyByKey[recordKey]
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -594,21 +648,21 @@ private fun MobileHeroHeader(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    if (activeVod.typeName.isNotEmpty()) {
-                        HeroMetaTag(activeVod.typeName)
+                    if (heroTag1.isNotEmpty()) {
+                        HeroMetaTag(heroTag1)
                     }
-                    if (activeVod.remarks.isNotEmpty()) {
-                        HeroMetaTag(activeVod.remarks)
+                    if (heroTag2.isNotEmpty()) {
+                        HeroMetaTag(heroTag2)
                     }
-                    if (activeVod.score.isNotEmpty() && activeVod.score != "0" && activeVod.score != "0.0") {
-                        HeroMetaTag("评分 ${activeVod.score}")
+                    if (heroScore.isNotEmpty() && heroScore != "0" && heroScore != "0.0") {
+                        HeroMetaTag("评分 $heroScore")
                     }
                 }
 
                 Spacer(Modifier.height(8.dp))
 
                 Text(
-                    text = activeVod.title,
+                    text = heroTitle,
                     color = Color.White,
                     fontSize = 26.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -616,21 +670,25 @@ private fun MobileHeroHeader(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                val desc = remember(activeVod) {
-                    activeVod.content.replace(Regex("<[^>]+>"), "").trim().ifEmpty {
-                        listOfNotNull(
-                            activeVod.year.takeIf { it.isNotEmpty() },
-                            activeVod.area.takeIf { it.isNotEmpty() },
-                            activeVod.actor.takeIf { it.isNotEmpty() }?.let { "主演：$it" },
-                            activeVod.siteName.takeIf { it.isNotEmpty() }
-                        ).joinToString(" · ")
+                val desc = remember(activeVod, activeDrama) {
+                    if (activeVod != null) {
+                        activeVod.content.replace(Regex("<[^>]+>"), "").trim().ifEmpty {
+                            listOfNotNull(
+                                activeVod.year.takeIf { it.isNotEmpty() },
+                                activeVod.area.takeIf { it.isNotEmpty() },
+                                activeVod.actor.takeIf { it.isNotEmpty() }?.let { "主演：$it" },
+                                activeVod.siteName.takeIf { it.isNotEmpty() }
+                            ).joinToString(" · ")
+                        }
+                    } else {
+                        activeDrama?.abstractText?.trim().orEmpty()
                     }
                 }
                 if (desc.isNotEmpty()) {
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = desc,
-                        color = Color.White.copy(alpha = 0.78f),
+                        color = Color.White.copy(alpha = 0.82f),
                         fontSize = 12.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -657,7 +715,10 @@ private fun MobileHeroHeader(
                             .background(
                                 Brush.horizontalGradient(listOf(BrandBlueDark, BrandBlueLight))
                             )
-                            .clickable { onPlayVod(activeVod) },
+                            .clickable {
+                                if (activeVod != null) onPlayVod(activeVod)
+                                else if (activeDrama != null) onPlayDrama(activeDrama)
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -698,14 +759,14 @@ private fun MobileHeroHeader(
                 }
 
                 // 底部灵动轮播指示点
-                if (heroItems.size > 1) {
+                if (totalSlides > 1) {
                     Spacer(Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        heroItems.indices.forEach { idx ->
+                        for (idx in 0 until totalSlides) {
                             val selected = idx == pagerState.currentPage
                             Box(
                                 modifier = Modifier

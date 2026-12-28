@@ -283,14 +283,33 @@ fun LiveTvScreen(
         loading = true
         errorMsg = ""
         try {
-            val loaded = api.tvLoadLive(url, force)
-            state.groups = loaded
-            state.loadedLiveUrl = url
-            if (loaded.isEmpty()) {
-                errorMsg = "该直播源未解析出有效频道，请换用其他预设源"
+            val candidates = buildList {
+                if (url.isNotEmpty()) add(url)
+                if (!force) {
+                    LocalPrefs.PUBLIC_LIVE_PRESETS.forEach { (_, presetUrl) ->
+                        if (presetUrl.isNotEmpty() && presetUrl != url) add(presetUrl)
+                    }
+                }
             }
-        } catch (e: Exception) {
-            errorMsg = e.message ?: "直播列表加载失败，请检查网络或更换源"
+            var lastErr: String = ""
+            var successLoaded = false
+            for (candidate in candidates) {
+                runCatching { api.tvLoadLive(candidate, force) }
+                    .onSuccess { loaded ->
+                        if (loaded.isNotEmpty()) {
+                            state.groups = loaded
+                            state.loadedLiveUrl = candidate
+                            successLoaded = true
+                        }
+                    }
+                    .onFailure { e ->
+                        lastErr = e.message ?: "直播列表加载失败"
+                    }
+                if (successLoaded) break
+            }
+            if (!successLoaded) {
+                errorMsg = lastErr.ifEmpty { "当前直播源暂无有效频道，请点击右上角切换其他公开源" }
+            }
         } finally {
             loading = false
         }
@@ -306,6 +325,15 @@ fun LiveTvScreen(
         behindWindowRetryCount = 0
         streamEndedRetryCount = 0
         startChannelStream(ch, idx, false)
+    }
+
+    // 承接从首页点击直播卡片跳入的频道并自动起播
+    LaunchedEffect(state.pendingChannel, state.groups.size) {
+        val pending = state.pendingChannel
+        if (pending != null) {
+            state.pendingChannel = null
+            playChannel(pending, 0)
+        }
     }
 
     // 拼接收藏虚拟分组 + 实际解析分组

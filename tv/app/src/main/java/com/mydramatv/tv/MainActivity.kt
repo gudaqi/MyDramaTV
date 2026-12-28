@@ -29,6 +29,17 @@ import com.mydramatv.tv.ui.TvAppRoot
 import com.mydramatv.tv.ui.components.TvActionButton
 import com.mydramatv.tv.ui.theme.TvColors
 import kotlinx.coroutines.launch
+import okhttp3.ConnectionPool
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 
 /**
  * 「轻影 TV」智能电视端主入口 Activity：
@@ -37,10 +48,50 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
     /**
-     * 配置全局 Coil 图片加载器，限制内存缓存与磁盘缓存上限，保障低内存电视盒子长期运行稳定流畅。
+     * 构建 TV 端海报图床容错 OkHttpClient，注入浏览器 UA、IPv4 优先 DNS 并兼容自签图床证书。
+     *
+     * @return 配置完毕的 OkHttpClient 实例
+     */
+    private fun buildImageOkHttpClient(): OkHttpClient {
+        val trustAll = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+        val sslContext = SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf<TrustManager>(trustAll), SecureRandom())
+        }
+        val ipv4Dns = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> =
+                InetAddress.getAllByName(hostname).sortedBy { if (it is Inet4Address) 0 else 1 }
+        }
+        return OkHttpClient.Builder()
+            .dns(ipv4Dns)
+            .sslSocketFactory(sslContext.socketFactory, trustAll)
+            .hostnameVerifier { _, _ -> true }
+            .connectionPool(ConnectionPool(6, 45, TimeUnit.SECONDS))
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .addInterceptor { chain ->
+                val req = chain.request().newBuilder()
+                    .header(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 12; SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                    )
+                    .build()
+                chain.proceed(req)
+            }
+            .build()
+    }
+
+    /**
+     * 配置全局 Coil 图片加载器，限制内存缓存与磁盘缓存上限，并接入图床容错客户端保障大屏海报清晰加载。
      */
     private fun configureImageLoader() {
         val loader = ImageLoader.Builder(applicationContext)
+            .okHttpClient { buildImageOkHttpClient() }
             .memoryCache {
                 MemoryCache.Builder(applicationContext)
                     .maxSizePercent(0.14)

@@ -112,7 +112,7 @@ func (s *Server) handleTVLive(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !hitCache {
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
 		fetched, err := s.tv.LoadLive(ctx, tvbox.LiveSource{
 			Name: "电视直播",
@@ -262,7 +262,7 @@ func (s *Server) handleTVHome(w http.ResponseWriter, r *http.Request) {
 	}
 	s.homeMu.RUnlock()
 
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
 	res, err := s.tv.Home(ctx, site)
@@ -331,7 +331,7 @@ func (s *Server) handleTVCategory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
 	res, err := s.tv.Category(ctx, site, tid, page, nil)

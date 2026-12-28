@@ -186,7 +186,16 @@ fun VodScreen(
                 loadCategoryPage(state.activeSiteKey, targetPendingCat, true, false)
             }
         } else if (!state.isSearching && state.loadedHomeKey != state.activeSiteKey) {
-            loadHome(state.activeSiteKey, false)
+            // 首屏加载自动容错：若当前首选站点连接失败或无数据，自动顺延切至下一个健康站点
+            val candidates = buildList {
+                state.sites.firstOrNull { it.key == state.activeSiteKey }?.let { add(it.key) }
+                state.sites.forEach { if (it.key != state.activeSiteKey) add(it.key) }
+            }.take(4)
+            for (siteKey in candidates) {
+                state.activeSiteKey = siteKey
+                loadHome(siteKey, false)
+                if (state.items.isNotEmpty()) break
+            }
         }
     }
 

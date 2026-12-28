@@ -809,12 +809,46 @@ func (c *Client) Home(ctx context.Context, site Site) (*HomeResult, error) {
 			}
 		}
 	case SiteCMSJSON, SiteCMSXML:
-		var data []byte
-		if data, err = c.siteGet(ctx, site, nil); err == nil {
-			r, err = parseResult(site, data)
-		}
-		if err == nil {
-			r.items = c.fetchPic(ctx, site, r.items)
+		// 并发拉取分类表（ac=list）与带高清封面/简介的最新推荐片单（ac=detail&pg=1），
+		// 避免串行两次请求超时导致首页无图或 502 报错。
+		var (
+			wg        sync.WaitGroup
+			listRes   *result
+			listErr   error
+			detailRes *result
+			detailErr error
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if data, e := c.siteGet(ctx, site, nil); e == nil {
+				listRes, listErr = parseResult(site, data)
+			} else {
+				listErr = e
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			detailRes, detailErr = c.cmsResult(ctx, site, url.Values{"ac": {cmsListAction(site)}, "pg": {"1"}})
+		}()
+		wg.Wait()
+
+		switch {
+		case listErr == nil && listRes != nil:
+			r = listRes
+			if detailErr == nil && detailRes != nil && len(detailRes.items) > 0 {
+				r.items = detailRes.items
+			} else if len(r.items) > 0 && r.items[0].CoverURL == "" {
+				r.items = c.fetchPic(ctx, site, r.items)
+			}
+		case detailErr == nil && detailRes != nil:
+			r = detailRes
+		default:
+			if listErr != nil {
+				err = listErr
+			} else {
+				err = detailErr
+			}
 		}
 	default:
 		return nil, unsupported(site)

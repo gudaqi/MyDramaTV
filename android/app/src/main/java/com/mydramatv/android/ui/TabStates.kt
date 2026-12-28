@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.mydramatv.android.data.DramaRankBoard
 import com.mydramatv.android.data.DramaSeries
+import com.mydramatv.android.data.LiveChannel
 import com.mydramatv.android.data.LiveGroup
 import com.mydramatv.android.data.VodCategory
 import com.mydramatv.android.data.VodItem
@@ -54,6 +55,7 @@ class LiveTabState {
     var selectedGroupIdx by mutableIntStateOf(0)
     var loadedLiveUrl by mutableStateOf("")
     var searchQuery by mutableStateOf("")
+    var pendingChannel by mutableStateOf<LiveChannel?>(null)
 }
 
 /**

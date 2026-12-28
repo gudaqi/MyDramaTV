@@ -68,7 +68,11 @@ fun TvAppRoot(baseUrl: String) {
     var homeLoading by remember { mutableStateOf(true) }
     var homeError by remember { mutableStateOf("") }
 
-    var liveUrl by remember { mutableStateOf(prefs.getLiveUrl()) }
+    var liveUrl by remember {
+        mutableStateOf(
+            prefs.getLiveUrl().ifEmpty { LocalPrefs.PUBLIC_LIVE_PRESETS.first().second }
+        )
+    }
     var vodSubUrl by remember { mutableStateOf(prefs.getVodSubUrl()) }
     var liveGroups by remember { mutableStateOf<List<LiveGroup>>(emptyList()) }
     var liveLoading by remember { mutableStateOf(false) }
@@ -81,7 +85,7 @@ fun TvAppRoot(baseUrl: String) {
     var activeVodTarget by remember { mutableStateOf<TvPlayerTarget?>(null) }
 
     /**
-     * 拉取并刷新电视直播频道列表（已双层过滤少儿不宜分组与频道）。
+     * 拉取并刷新电视直播频道列表（已双层过滤少儿不宜分组与频道，首源失败自动尝试备用公开源）。
      */
     fun refreshLiveChannels(url: String, force: Boolean = false) {
         if (url.isEmpty()) {
@@ -92,19 +96,38 @@ fun TvAppRoot(baseUrl: String) {
         scope.launch {
             liveLoading = true
             liveError = ""
-            runCatching {
-                apiClient.tvLoadLive(url, force = force)
-            }.onSuccess { groups ->
-                liveGroups = groups
-            }.onFailure { err ->
-                liveError = err.message ?: "直播源加载失败"
+            val candidates = buildList {
+                add(url)
+                if (!force) {
+                    LocalPrefs.PUBLIC_LIVE_PRESETS.forEach { (_, presetUrl) ->
+                        if (presetUrl.isNotEmpty() && presetUrl != url) add(presetUrl)
+                    }
+                }
+            }
+            var loadedOk = false
+            var lastErr = ""
+            for (candidate in candidates) {
+                runCatching { apiClient.tvLoadLive(candidate, force = force) }
+                    .onSuccess { groups ->
+                        if (groups.isNotEmpty()) {
+                            liveGroups = groups
+                            loadedOk = true
+                        }
+                    }
+                    .onFailure { err ->
+                        lastErr = err.message ?: "直播源加载失败"
+                    }
+                if (loadedOk) break
+            }
+            if (!loadedOk) {
+                liveError = lastErr.ifEmpty { "直播源加载失败，请前往设置切换其他公开源" }
             }
             liveLoading = false
         }
     }
 
     /**
-     * 加载首页所需的安全影视站点、推荐片单与红果热门短剧。
+     * 加载首页所需的安全影视站点（首站失败自动顺延下一个健康站点）、推荐片单与红果热门短剧。
      */
     fun loadHomeData() {
         scope.launch {
@@ -117,25 +140,28 @@ fun TvAppRoot(baseUrl: String) {
                 }
                 val loadedSites = apiClient.tvSites()
                 sites = loadedSites
-                val targetSite = activeSiteKey.takeIf { key ->
-                    loadedSites.any { it.key == key }
-                } ?: loadedSites.firstOrNull()?.key.orEmpty()
-                activeSiteKey = targetSite
-
-                val vodHomeDeferred = async {
-                    if (targetSite.isNotEmpty()) {
-                        runCatching { apiClient.tvHome(targetSite) }.getOrNull()
-                    } else null
+                val orderedSites = buildList {
+                    loadedSites.firstOrNull { it.key == activeSiteKey }?.let { add(it) }
+                    loadedSites.forEach { if (it.key != activeSiteKey) add(it) }
                 }
+
                 val dramaDeferred = async {
                     runCatching { apiClient.hgDiscover() }.getOrNull()
                 }
 
-                val vodHome = vodHomeDeferred.await()
-                if (vodHome != null) {
-                    homeVodCategories = vodHome.categories
-                    homeVodItems = vodHome.items
+                for (site in orderedSites.take(4)) {
+                    val vodHome = runCatching { apiClient.tvHome(site.key) }.getOrNull()
+                    if (vodHome != null && vodHome.items.any { it.coverUrl.isNotEmpty() }) {
+                        activeSiteKey = site.key
+                        homeVodCategories = vodHome.categories
+                        homeVodItems = vodHome.items
+                        break
+                    }
                 }
+                if (activeSiteKey.isEmpty()) {
+                    activeSiteKey = orderedSites.firstOrNull()?.key.orEmpty()
+                }
+
                 val dramaPage = dramaDeferred.await()
                 if (dramaPage != null) {
                     homeDramaItems = dramaPage.items
