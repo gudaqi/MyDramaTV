@@ -91,13 +91,17 @@ object AppUpdater {
             val assets = json.optJSONArray("assets")
                 ?: throw IOException("当前发布版本暂未包含 APK 安装包")
             var chosen: JSONObject? = null
+            val apkAssets = mutableListOf<JSONObject>()
             for (i in 0 until assets.length()) {
                 val obj = assets.optJSONObject(i) ?: continue
                 if (obj.optString("name").endsWith(".apk", ignoreCase = true)) {
-                    chosen = obj
-                    break
+                    apkAssets.add(obj)
                 }
             }
+            // 优先匹配新版 ShiGuang-android.apk，若存在多个则按 updated_at 取最新上传的包，避免误下残留旧包
+            chosen = apkAssets.firstOrNull { it.optString("name").equals("ShiGuang-android.apk", ignoreCase = true) }
+                ?: apkAssets.firstOrNull { it.optString("name").contains("ShiGuang", ignoreCase = true) }
+                ?: apkAssets.maxByOrNull { it.optString("updated_at") }
             val asset = chosen ?: throw IOException("未在 Release 中找到 .apk 文件")
             ReleaseUpdateInfo(
                 tagName = json.optString("tag_name"),

@@ -81,6 +81,12 @@ jobs:
           gradle assembleDebug --no-daemon --console=plain
           cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/ShiGuang-tv.apk
 
+      - name: 清理 Release 中残留的旧名 QingYing TV 安装包
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete-asset latest-tv QingYing-tv.apk --yes || true
+
       - name: 发布 TV 版 APK 到私有 Releases（免解压直下）
         uses: softprops/action-gh-release@v2
         with:

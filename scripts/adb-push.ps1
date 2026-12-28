@@ -85,7 +85,11 @@ function Download-LatestReleaseApk([string]$repoName, [string]$tagName, [string]
     $apiUrl = "https://api.github.com/repos/$repoName/releases/tags/$tagName"
     Write-Host "[2/4] 正在查询 GitHub Release ($tagName)..." -ForegroundColor Cyan
     $rel = Invoke-RestMethod -Uri $apiUrl -Headers $headers -Method Get
-    $asset = $rel.assets | Where-Object { $_.name -like "*.apk" } | Select-Object -First 1
+    $apkAssets = @($rel.assets | Where-Object { $_.name -like "*.apk" })
+    $asset = $apkAssets | Where-Object { $_.name -like "ShiGuang*.apk" } | Select-Object -First 1
+    if (-not $asset) {
+        $asset = $apkAssets | Sort-Object updated_at -Descending | Select-Object -First 1
+    }
     if (-not $asset) {
         throw "Release $tagName 中未找到 .apk 附件。"
     }
